@@ -3365,6 +3365,11 @@ def text_from_value(value: Any) -> str:
 
 def result_text_from_values(values: Sequence[Any]) -> str:
     for value in reversed(values):
+        if isinstance(value, dict) and value.get("type") == "assistant.message":
+            text = text_from_value(value)
+            if text:
+                return text
+    for value in reversed(values):
         if isinstance(value, dict) and value.get("type") == "result":
             text = text_from_value(value)
             if text:
