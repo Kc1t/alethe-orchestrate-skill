@@ -3699,9 +3699,21 @@ def parse_handoff(text: str) -> Dict[str, Optional[str]]:
 def extract_details(values: Sequence[Any]) -> Dict[str, List[str]]:
     denials: List[str] = []
     billed: List[str] = []
+    commands: Dict[str, str] = {}
     for value in values:
         if not isinstance(value, dict):
             continue
+        data = value.get("data")
+        if isinstance(data, dict) and value.get("type") == "tool.execution_start":
+            arguments = data.get("arguments")
+            command = arguments.get("command") if isinstance(arguments, dict) else None
+            label = f"{data.get('toolName') or 'tool'}: {command}" if isinstance(command, str) else str(data.get("toolName") or "tool")
+            commands[str(data.get("toolCallId"))] = label
+        if isinstance(data, dict) and value.get("type") == "tool.execution_complete" and data.get("success") is False:
+            result = data.get("result")
+            content = result.get("content") if isinstance(result, dict) else result
+            if isinstance(content, str) and content.lstrip().startswith("Permission"):
+                denials.append(commands.get(str(data.get("toolCallId")), str(data.get("toolName") or "tool")))
         for raw in (value.get("permission_denials"), value.get("denied_actions")):
             if isinstance(raw, list):
                 denials.extend(str(item.get("tool_name") or item.get("toolName") or item.get("display_name")
