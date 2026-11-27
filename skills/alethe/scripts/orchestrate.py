@@ -2693,6 +2693,7 @@ def prepare_worktree(worker: Dict[str, Any], run_id: str) -> Path:
     run_git(root, ["worktree", "add", "--detach", str(target), "HEAD"])
 
     try:
+        populate_submodules(root, target)
         seed_worktree(root, target, worker["seedPaths"])
     except Exception as error:
         raise WorktreeSeedError(target, str(error)) from error
@@ -2703,6 +2704,29 @@ class WorktreeSeedError(PlanError):
     def __init__(self, worktree: Path, message: str) -> None:
         super().__init__(message)
         self.worktree = worktree
+
+
+def populate_submodules(source: Path, target: Path) -> None:
+    if not (target / ".gitmodules").is_file():
+        return
+    try:
+        listing = run_git(target, ["config", "--file", ".gitmodules", "-z", "--get-regexp", r"^submodule\..*\.path$"])
+    except PlanError:
+        return
+    for entry in listing.decode("utf-8", errors="surrogateescape").split("\0"):
+        key, _, path = entry.partition("\n")
+        if not path:
+            continue
+        name = key[len("submodule."):-len(".path")]
+        local = source / path
+        if not (local / ".git").exists():
+            continue
+        try:
+            run_git(target, ["-c", "protocol.file.allow=always", "-c", f"submodule.{name}.url={local}",
+                             "submodule", "update", "--init", "--", path])
+        except PlanError as error:
+            raise PlanError(f"cannot check out submodule {path} in the worktree from {local}: {error}") from error
+        populate_submodules(local, target / path)
 
 
 def seed_worktree(root: Path, target: Path, seed_paths: Sequence[str]) -> None:

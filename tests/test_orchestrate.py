@@ -178,6 +178,26 @@ class RunnerTest(Fixtures):
         self.assertIn("Check with git status/diff", orchestrate.render_status(report))
         self.assertIn("with git status and git diff before integrating", orchestrate.render_markdown(report))
 
+    def test_worktree_checks_out_submodules_from_the_local_copies(self):
+        repo = self.make_repo()
+        for name in ("lib", "docs"):
+            source = self.root / f"source-{name}"
+            source.mkdir()
+            git(source, "init", "-q")
+            (source / f"{name}.txt").write_text("v1\n", encoding="utf-8")
+            git(source, "add", f"{name}.txt")
+            git(source, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", name)
+            git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), name)
+        git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "add submodules")
+        git(repo, "submodule", "deinit", "-q", "docs")
+        url = git(repo, "config", "submodule.lib.url")
+        worktree = orchestrate.prepare_worktree({"cwd": str(repo), "id": "build", "seedPaths": []}, "run")
+        self.assertEqual((worktree / "lib" / "lib.txt").read_text(encoding="utf-8"), "v1\n")
+        self.assertEqual(git(worktree / "lib", "remote", "get-url", "origin").strip(), str(repo / "lib"))
+        self.assertEqual(list((worktree / "docs").iterdir()), [])
+        self.assertEqual(git(worktree, "status", "--short"), "")
+        self.assertEqual(git(repo, "config", "submodule.lib.url"), url)
+
     def test_checkout_guard_is_clean_when_workers_stay_and_skips_only_codex(self):
         repo = self.make_repo()
         plan = self.write_plan("clean", {"version": 1, "workers": [

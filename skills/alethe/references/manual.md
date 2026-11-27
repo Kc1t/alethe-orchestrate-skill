@@ -121,7 +121,9 @@ Create `<folder>/<NN>-<phase>/<worker-id>/` outside the repository, for example 
 temp folder. For each worker write `task.md`: the brief from [briefs.md](briefs.md), followed by the
 worker contract invariants from SKILL.md word for word. For each concurrent writer create a
 worktree first: `git worktree add .alethe/worktrees/<run>-<id> -b alethe/<run>-<id>` and add
-`.alethe/worktrees/` to `.git/info/exclude` when it is not ignored yet.
+`.alethe/worktrees/` to `.git/info/exclude` when it is not ignored yet. In a repository with
+submodules, check each one out in the worktree from the main checkout's copy:
+`git -C <worktree> -c protocol.file.allow=always -c submodule.<name>.url=<checkout>/<path> submodule update --init -- <path>`.
 
 ## 4. Launch the workers
 
