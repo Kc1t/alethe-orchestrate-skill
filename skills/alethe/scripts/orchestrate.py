@@ -208,10 +208,25 @@ SNAPSHOT_LIMIT = 5000
 MAX_LISTED_PATHS = 50
 NESTED_AGENT_FEATURES = ("multi_agent", "multi_agent_v2")
 CLAUDE_AGENT_TOOLS = "Agent,Workflow"
-CLAUDE_DENIED_COMMANDS = (
-    "sudo", "su", "doas", "pkexec", "rm", "dd", "mkfs", "shred", "chown", "shutdown", "reboot",
-    "poweroff", "systemctl", "git push", "git commit", "git reset", "git checkout", "git clean",
+UNIX_DENIED_COMMANDS = (
+    "sudo", "su", "doas", "rm", "dd", "shred", "chown", "shutdown", "reboot", "poweroff",
+    "git push", "git commit", "git reset", "git checkout", "git clean",
 )
+CLAUDE_DENIED_COMMANDS = {
+    "linux": (*UNIX_DENIED_COMMANDS, "pkexec", "mkfs", "systemctl"),
+    "darwin": (*UNIX_DENIED_COMMANDS, "diskutil", "launchctl"),
+    "win32": (*UNIX_DENIED_COMMANDS, "Remove-Item", "ri", "del", "erase", "rd", "rmdir", "format",
+              "Format-Volume", "diskpart", "Stop-Computer", "Restart-Computer", "takeown", "icacls"),
+}
+CLAUDE_SHELL_TOOLS = ("Bash", "PowerShell") if sys.platform == "win32" else ("Bash",)
+
+
+def claude_denied_commands(trust: Optional[Dict[str, Any]]) -> Tuple[str, ...]:
+    configured = (trust or {}).get("deniedCommands")
+    if configured is not None:
+        return tuple(configured)
+    platform = "linux" if sys.platform.startswith("linux") else sys.platform
+    return CLAUDE_DENIED_COMMANDS.get(platform, UNIX_DENIED_COMMANDS)
 WORKER_STATUSES = ("DONE", "DONE_WITH_CONCERNS", "BLOCKED", "NEEDS_CONTEXT")
 VERDICTS = ("PASS", "FAIL", "NOT_PROVEN")
 MARKS = ("used", "partial", "discarded")
@@ -1859,8 +1874,8 @@ def resolve_model_tier(
 
 def validate_trust(raw: Any) -> Dict[str, Any]:
     raw = {} if raw is None else raw
-    if not isinstance(raw, dict) or set(raw) - {"allowUnsafe", "cwdRoots", "workerEnv"}:
-        raise PlanError("policy.trust must be an object with allowUnsafe, cwdRoots and workerEnv only")
+    if not isinstance(raw, dict) or set(raw) - {"allowUnsafe", "cwdRoots", "workerEnv", "deniedCommands"}:
+        raise PlanError("policy.trust must be an object with allowUnsafe, cwdRoots, workerEnv and deniedCommands only")
     unsafe = raw.get("allowUnsafe", False)
     if type(unsafe) is not bool:
         raise PlanError("policy.trust.allowUnsafe must be a boolean")
@@ -1871,8 +1886,15 @@ def validate_trust(raw: Any) -> Dict[str, Any]:
     if not isinstance(environment, list) or any(not isinstance(name, str)
             or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None for name in environment):
         raise PlanError("policy.trust.workerEnv must list environment variable names")
-    return {"allowUnsafe": unsafe, "cwdRoots": [str(Path(root).expanduser().resolve()) for root in roots],
-            "workerEnv": list(dict.fromkeys(environment))}
+    denied = raw.get("deniedCommands")
+    if denied is not None and (not isinstance(denied, list) or any(not isinstance(command, str)
+            or not command.strip() or re.search(r"[()\r\n]", command) for command in denied)):
+        raise PlanError("policy.trust.deniedCommands must list command names without parentheses")
+    trust = {"allowUnsafe": unsafe, "cwdRoots": [str(Path(root).expanduser().resolve()) for root in roots],
+             "workerEnv": list(dict.fromkeys(environment))}
+    if denied is not None:
+        trust["deniedCommands"] = list(dict.fromkeys(command.strip() for command in denied))
+    return trust
 
 
 def validate_policy(raw: Any) -> Dict[str, Any]:
@@ -2876,9 +2898,10 @@ def build_invocation(
         if "--disallowedTools" in help_text:
             args += ["--disallowedTools", CLAUDE_AGENT_TOOLS]
             if mode != "read-only":
-                args += [f"Bash({command}:*)" for command in CLAUDE_DENIED_COMMANDS]
+                args += [f"{tool}({command}:*)" for tool in CLAUDE_SHELL_TOOLS
+                         for command in claude_denied_commands(worker.get("trust"))]
         if mode != "read-only" and "--allowedTools" in help_text and "--disallowedTools" in help_text:
-            args += ["--allowedTools", "Bash"]
+            args += ["--allowedTools", *CLAUDE_SHELL_TOOLS]
         if not worker["mcp"] and "--strict-mcp-config" in help_text:
             args.append("--strict-mcp-config")
         if cost_cap is not None and "--max-budget-usd" in help_text:
