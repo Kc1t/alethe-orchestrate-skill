@@ -208,6 +208,10 @@ SNAPSHOT_LIMIT = 5000
 MAX_LISTED_PATHS = 50
 NESTED_AGENT_FEATURES = ("multi_agent", "multi_agent_v2")
 CLAUDE_AGENT_TOOLS = "Agent,Workflow"
+CLAUDE_DENIED_COMMANDS = (
+    "sudo", "su", "doas", "pkexec", "rm", "dd", "mkfs", "shred", "chown", "shutdown", "reboot",
+    "poweroff", "systemctl", "git push", "git commit", "git reset", "git checkout", "git clean",
+)
 WORKER_STATUSES = ("DONE", "DONE_WITH_CONCERNS", "BLOCKED", "NEEDS_CONTEXT")
 VERDICTS = ("PASS", "FAIL", "NOT_PROVEN")
 MARKS = ("used", "partial", "discarded")
@@ -2871,6 +2875,10 @@ def build_invocation(
             args.append("--disable-slash-commands")
         if "--disallowedTools" in help_text:
             args += ["--disallowedTools", CLAUDE_AGENT_TOOLS]
+            if mode != "read-only":
+                args += [f"Bash({command}:*)" for command in CLAUDE_DENIED_COMMANDS]
+        if mode != "read-only" and "--allowedTools" in help_text and "--disallowedTools" in help_text:
+            args += ["--allowedTools", "Bash"]
         if not worker["mcp"] and "--strict-mcp-config" in help_text:
             args.append("--strict-mcp-config")
         if cost_cap is not None and "--max-budget-usd" in help_text:
