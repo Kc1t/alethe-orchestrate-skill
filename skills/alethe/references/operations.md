@@ -332,8 +332,14 @@ Besides its status, error, session, metrics and diff, `outcome.json` carries:
   the logs. `resetHint` keeps a reset time the CLI printed.
 - `permissionDenials` and `billedModels`: the tools Claude refused and the models it billed.
 - `readOnlyViolation` and `touchedFiles`: whether a read-only worker in a checkout changed it,
-  compared with git before and after. `null` means it could not be told, for example because a
-  writer shared the checkout at the same time.
+  compared with git before and after; for a writer in a checkout, the paths it changed.
+- `sharedChanges`: paths that changed while the worker shared the checkout, each with the other
+  workers that could have made it. The runner snapshots a checkout every time a worker there starts
+  or ends, so a change between two snapshots belongs to the workers running in that interval: a
+  worker that was the only writer there gets it in `touchedFiles`; one made beside other writers,
+  or while only read-only workers ran, lands here instead. A read-only worker running beside a
+  writer is credited with nothing, and one beside other readers gets `readOnlyViolation: null` when
+  a reader may have written. The report lists every `sharedChanges` path to check.
 - `dirtyBefore`: for a writer in the main checkout, the paths that already had changes when it
   started; its `diff.patch` includes them.
 - `costCapUsd`, `diffError` and `sharedCheckoutWith`.

@@ -3742,7 +3742,8 @@ def checkout_guard(
 ) -> Optional[Dict[str, Any]]:
     if not roots:
         return None
-    touched = {outcome["id"]: outcome.get("touchedFiles") for outcome in outcomes}
+    touched = {outcome["id"]: [*(outcome.get("touchedFiles") or []), *(outcome.get("sharedChanges") or {})]
+               for outcome in outcomes}
     entries = []
     for root, guarded in roots.items():
         shared = [worker["id"] for worker in workers if worker["mode"] == "write" and not worker["isolate"]
@@ -3775,12 +3776,15 @@ def changed_paths(before: Dict[str, str], after: Dict[str, str]) -> List[str]:
 
 
 class CheckoutRegistry:
-    def __init__(self) -> None:
+    def __init__(self, ignore: Sequence[Path] = ()) -> None:
         self.lock = threading.Lock()
         self.active: Dict[Path, Dict[str, str]] = {}
         self.overlaps: Dict[str, Dict[str, str]] = {}
+        self.ignore = list(ignore)
+        self.timeline: Dict[Path, List[Tuple[Optional[Dict[str, str]], Dict[str, str]]]] = {}
+        self.starts: Dict[str, int] = {}
 
-    def enter(self, root: Path, worker_id: str, mode: str) -> None:
+    def enter(self, root: Path, worker_id: str, mode: str) -> Optional[Dict[str, str]]:
         with self.lock:
             active = self.active.setdefault(root, {})
             mine = self.overlaps.setdefault(worker_id, {})
@@ -3788,11 +3792,43 @@ class CheckoutRegistry:
                 mine[other] = other_mode
                 self.overlaps.setdefault(other, {})[worker_id] = mode
             active[worker_id] = mode
+            snapshot = checkout_snapshot(root, self.ignore)
+            events = self.timeline.setdefault(root, [])
+            events.append((snapshot, dict(active)))
+            self.starts[worker_id] = len(events) - 1
+            return snapshot
 
-    def leave(self, root: Path, worker_id: str) -> Dict[str, str]:
+    def leave(self, root: Path, worker_id: str) -> Tuple[Dict[str, str], Optional[Dict[str, Any]]]:
         with self.lock:
-            self.active.get(root, {}).pop(worker_id, None)
-            return dict(self.overlaps.pop(worker_id, {}))
+            active = self.active.get(root, {})
+            active.pop(worker_id, None)
+            events = self.timeline.setdefault(root, [])
+            events.append((checkout_snapshot(root, self.ignore), dict(active)))
+            start = self.starts.pop(worker_id, None)
+            attribution = attribute_changes(events[start:], worker_id) if start is not None else None
+            return dict(self.overlaps.pop(worker_id, {})), attribution
+
+
+def attribute_changes(
+    events: Sequence[Tuple[Optional[Dict[str, str]], Dict[str, str]]], worker_id: str
+) -> Optional[Dict[str, Any]]:
+    own: List[str] = []
+    shared: Dict[str, List[str]] = {}
+    for (start, running), (end, _) in zip(events, events[1:]):
+        if start is None or end is None:
+            return None
+        changed = changed_paths(start, end)
+        if not changed:
+            continue
+        writers = sorted(name for name, mode in running.items() if mode == "write")
+        readers = sorted(name for name, mode in running.items() if mode != "write")
+        if writers == [worker_id] or (not writers and readers == [worker_id]):
+            own += changed
+        elif worker_id in writers or not writers:
+            others = [name for name in (writers or readers) if name != worker_id]
+            for path in changed:
+                shared[path] = sorted(set(shared.get(path, [])) | set(others))
+    return {"own": sorted(set(own)), "shared": dict(sorted(shared.items()))}
 
 
 def parse_handoff(text: str) -> Dict[str, Optional[str]]:
@@ -4129,6 +4165,7 @@ def run_worker(
         "touchedFiles": None,
         "dirtyBefore": None,
         "sharedCheckoutWith": [],
+        "sharedChanges": {},
     }
 
     def settle(**fields: Any) -> Dict[str, Any]:
@@ -4186,8 +4223,7 @@ def run_worker(
         if not worker["isolate"]:
             root = checkout_root(cwd)
             if root is not None:
-                checkouts.enter(root, worker_id, worker["mode"])
-                before = checkout_snapshot(root, ignore=[run_dir])
+                before = checkouts.enter(root, worker_id, worker["mode"])
         state.update_worker(
             worker_id,
             {
@@ -4222,7 +4258,7 @@ def run_worker(
             )
             close_process_job(process)
             registry.remove(process)
-        overlapped = checkouts.leave(root, worker_id) if root is not None else {}
+        overlapped, attribution = checkouts.leave(root, worker_id) if root is not None else ({}, None)
         status, result_text, values, error = classify_result(
             worker["provider"], output_format, stdout_path, result_path, exit_code, ended is not None
         )
@@ -4241,22 +4277,21 @@ def run_worker(
             capture_diff(cwd, worker_dir, worker["isolate"], hidden) if worker["mode"] == "write" or verify else (None, None)
         )
         touched = dirty_before = violation = None
+        shared: Dict[str, List[str]] = {}
         if verify:
             touched, violation = written_in_worktree(cwd, diff_error, hidden)
-        writer_nearby = any(mode == "write" for mode in overlapped.values())
-        if before is not None and root is not None and not writer_nearby:
-            after = checkout_snapshot(root, ignore=[run_dir])
-            if after is not None:
-                touched = changed_paths(before, after)[:MAX_LISTED_PATHS]
-                if worker["mode"] == "read-only":
-                    violation = bool(touched)
-                else:
-                    diff_paths = []
-                    if diff_path is not None:
-                        diff_paths = run_git(cwd, ["diff", "--name-only", "-z", "HEAD"]).decode(
-                            "utf-8", errors="surrogateescape"
-                        ).split("\0")
-                    dirty_before = sorted(set(before).intersection(diff_paths))[:MAX_LISTED_PATHS]
+        if before is not None and attribution is not None:
+            touched = attribution["own"][:MAX_LISTED_PATHS]
+            shared = dict(list(attribution["shared"].items())[:MAX_LISTED_PATHS])
+            if worker["mode"] == "read-only":
+                violation = True if touched else (None if shared else False)
+            else:
+                diff_paths = []
+                if diff_path is not None:
+                    diff_paths = run_git(cwd, ["diff", "--name-only", "-z", "HEAD"]).decode(
+                        "utf-8", errors="surrogateescape"
+                    ).split("\0")
+                dirty_before = sorted(set(before).intersection(diff_paths))[:MAX_LISTED_PATHS]
         tracker.finish(worker_id, metrics)
         return settle(
             status=status,
@@ -4276,6 +4311,7 @@ def run_worker(
             touchedFiles=touched,
             dirtyBefore=dirty_before,
             sharedCheckoutWith=sorted(overlapped),
+            sharedChanges=shared,
             **handoff,
             **details,
         )
@@ -5635,7 +5671,7 @@ def run_batch(
     help_cache: Dict[str, str] = {}
     help_lock = threading.Lock()
     registry = ProcessRegistry()
-    checkouts = CheckoutRegistry()
+    checkouts = CheckoutRegistry(ignore=[run_dir])
     tracker = BudgetTracker(plan["budget"], outer, plan["maxConcurrent"], len(plan["workers"]), state)
     state.update_budget(tracker.usage())
     previous_signals = install_interruption_handlers()
@@ -5964,6 +6000,7 @@ def collect_run(run_dir: Path) -> Dict[str, Any]:
                 "readOnlyViolation": outcome.get("readOnlyViolation"),
                 "touchedFiles": outcome.get("touchedFiles"),
                 "dirtyBefore": outcome.get("dirtyBefore"),
+                "sharedChanges": outcome.get("sharedChanges") if isinstance(outcome.get("sharedChanges"), dict) else {},
                 "costCapUsd": number(outcome.get("costCapUsd")),
                 "diffError": outcome.get("diffError"),
                 "mark": mark.get("mark"),
@@ -6016,6 +6053,13 @@ def concerns(worker: Dict[str, Any]) -> List[str]:
     if worker["readOnlyViolation"]:
         touched = list(worker["touchedFiles"] or [])[:5]
         reasons.append(f"it changed the checkout while read-only ({listed(touched)})")
+    shared = worker.get("sharedChanges") or {}
+    if shared:
+        others = sorted({name for names in shared.values() for name in names})
+        reasons.append(
+            f"{counted(len(shared), 'path')} changed while it shared the checkout with {listed(others)} "
+            f"({listed(list(shared)[:5])}); check which of them made each"
+        )
     if worker.get("quotaError"):
         reasons.append(f"quota cache failed: {worker['quotaError']}")
     denials = worker["permissionDenials"]
@@ -6476,6 +6520,10 @@ def render_markdown(report: Dict[str, Any]) -> str:
                 detail.append(f"No diff: {cell(worker['diffError'])}.")
             if worker["readOnlyViolation"]:
                 detail.append(f"Changed while read-only: {cell(listed(list(worker['touchedFiles'] or [])[:5]))}.")
+            if worker.get("sharedChanges"):
+                shared = worker["sharedChanges"]
+                others = sorted({name for names in shared.values() for name in names})
+                detail.append(f"Changed beside {cell(listed(others))}, author unclear: {cell(listed(list(shared)[:5]))}.")
             if worker["permissionDenials"]:
                 denied = listed(sorted(set(worker["permissionDenials"])))
                 detail.append(f"Denied {counted(len(worker['permissionDenials']), 'tool call')} ({cell(denied)}).")

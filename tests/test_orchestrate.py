@@ -198,6 +198,36 @@ class RunnerTest(Fixtures):
         self.assertEqual(git(worktree, "status", "--short"), "")
         self.assertEqual(git(repo, "config", "submodule.lib.url"), url)
 
+    def test_changes_in_a_shared_checkout_are_credited_by_who_was_running(self):
+        clean, a_file, both, end = {}, {"a.txt": "1"}, {"a.txt": "1", "b.txt": "2"}, {"a.txt": "1", "b.txt": "2", "c.txt": "3"}
+        events = [(clean, {"a": "write"}), (a_file, {"a": "write", "b": "write"}),
+                  (both, {"a": "write"}), (end, {})]
+        self.assertEqual(orchestrate.attribute_changes(events, "a"),
+                         {"own": ["a.txt", "c.txt"], "shared": {"b.txt": ["b"]}})
+        self.assertEqual(orchestrate.attribute_changes(events[1:3], "b"), {"own": [], "shared": {"b.txt": ["a"]}})
+        beside_writer = [(clean, {"r": "read-only", "w": "write"}), (a_file, {"r": "read-only"})]
+        self.assertEqual(orchestrate.attribute_changes(beside_writer, "r"), {"own": [], "shared": {}})
+        readers = [(clean, {"r1": "read-only", "r2": "read-only"}), (a_file, {"r1": "read-only"})]
+        self.assertEqual(orchestrate.attribute_changes(readers, "r1"), {"own": [], "shared": {"a.txt": ["r2"]}})
+        self.assertEqual(orchestrate.attribute_changes([(clean, {"r1": "read-only"}), (a_file, {})], "r1"),
+                         {"own": ["a.txt"], "shared": {}})
+        self.assertIsNone(orchestrate.attribute_changes([(None, {"a": "write"}), (a_file, {})], "a"))
+
+    def test_two_writers_in_one_checkout_keep_their_files_accounted_for(self):
+        repo = self.make_repo()
+        plan = self.write_plan("shared", {"version": 1, "strategy": "balanced", "workers": [
+            self.worker("first", "write", ["write", str(repo / "first.txt")], "text", repo),
+            self.worker("second", "write", ["write", str(repo / "second.txt")], "text", repo),
+        ]})
+        code, out, err = self.call("run", plan, "--run-dir", self.root / "run", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        outcomes = {item["id"]: item for item in json.loads(out)["workers"]}
+        for worker_id in ("first", "second"):
+            outcome = outcomes[worker_id]
+            accounted = set(outcome["touchedFiles"] or []) | set(outcome["sharedChanges"])
+            self.assertIn(f"{worker_id}.txt", accounted)
+            self.assertNotEqual(outcome["readOnlyViolation"], True)
+
     def test_checkout_guard_is_clean_when_workers_stay_and_skips_only_codex(self):
         repo = self.make_repo()
         plan = self.write_plan("clean", {"version": 1, "workers": [
