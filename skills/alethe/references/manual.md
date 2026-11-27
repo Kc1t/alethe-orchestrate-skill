@@ -28,8 +28,8 @@ Codex `OPENAI_`/`CODEX_`, Agy `GEMINI_`/`GOOGLE_`, Kimi `MOONSHOT_`/`KIMI_`; cus
 `trust.workerEnv` explicitly allows additional variable names. Never put secrets in task text.
 `ALETHE_ORCHESTRATE_WORKER=1` is an advisory nesting guard: a worker with shell access can unset it.
 
-Read-only requires Codex, Claude or Agy; Kimi/custom must use write mode in a disposable isolated
-worktree. Agy read-only reviewers need a diff file because plan mode cannot run shell commands.
+Read-only requires Codex or Claude; Agy (its plan mode still edits files), Kimi and custom CLIs
+must use write mode in a disposable isolated worktree. Agy read-only reviewers need a diff file because plan mode cannot run shell commands.
 Unreadable safety help prevents Claude/Codex launches; readable older help keeps optional-flag
 compatibility. Claude uses only user settings when the CLI supports `--setting-sources`.
 

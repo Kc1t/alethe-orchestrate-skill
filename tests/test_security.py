@@ -181,9 +181,15 @@ class SecurityTest(unittest.TestCase):
         self.assertEqual(r.result_text_from_values([{"type": "system", "text": "internal summary"}]), "")
         self.assertEqual(r.result_text_from_values([{"type": "rate_limit_event", "text": "quota"}]), "")
 
+    def test_agy_read_only_runs_in_a_checked_worktree(self):
+        worker = self.resolve(self.worker("agy"))["workers"][0]
+        self.assertEqual((worker["verifyReadOnly"], worker["isolate"]), (True, True))
+        self.assertFalse(r.PROVIDER_CAPABILITIES["agy"]["readOnly"])
+        self.assertFalse(self.resolve(self.worker("agy", mode="write"))["workers"][0]["verifyReadOnly"])
+
     def test_agy_denials_propagate_and_classify_permission_failure(self):
         plan = self.root / "plan.json"
-        plan.write_text(json.dumps({"version": 1, "workers": [self.worker("agy", task="emit-denied")]}))
+        plan.write_text(json.dumps({"version": 1, "workers": [self.worker("agy", task="emit-denied", mode="write")]}))
         output = io.StringIO()
         with self.fake_cli(), contextlib.redirect_stdout(output):
             code = r.run_batch(plan, self.root / "run", self.policy, None)

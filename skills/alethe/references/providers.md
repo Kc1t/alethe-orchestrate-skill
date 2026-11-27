@@ -10,14 +10,14 @@ argument restrictions in the Windows section below.
 |---|---|---:|---:|---:|---:|
 | Codex | `codex` | sandbox `read-only` | sandbox `workspace-write` | `codex exec resume` | JSONL events + final message |
 | Claude Code | `claude` | permission mode `plan` | `acceptEdits` | `--resume` | stream JSON |
-| Agy / Antigravity | `agy` | mode `plan` | `accept-edits` | `--conversation` | JSON result |
+| Agy / Antigravity | `agy` | mode `plan`, in a checked worktree (see below) | `accept-edits` | `--conversation` | JSON result |
 | Kimi Code | `kimi` | none (see below) | prompt mode | `--session` | stream JSON |
 
 `antigravity` is accepted as an alias for `agy` in plans.
 
 Use `provider: auto` for a new worker with no provider-specific model, effort, or session. The
 runner selects the first installed provider in the saved `providerOrder` that is not listed in
-`conserveProviders` and can run the worker: read-only work never goes to Kimi. Explicit providers
+`conserveProviders` and can run the worker: read-only work goes only to Codex or Claude. Explicit providers
 are switched only when `providerSwitch` is `automatic`; otherwise they are honored or validation
 asks for a decision.
 
@@ -90,9 +90,12 @@ rules matching it alone, with arguments and after `;`, `&` or `|`. A worktree th
 read-only check, and a denied call shows up in `permissionDenials`. A Kimi worker without
 `isolate: true` gets no rules. Kimi has no read-only mode, so a `mode: read-only` worker still runs
 in a disposable worktree and is checked with git status afterwards, as below for custom CLIs; its
-shell can still write. Prefer Codex, Claude or Agy for read-only work.
+shell can still write. Prefer Codex or Claude for read-only work.
 
-Agy read-only reviewers cannot run shell commands: give them the diff as a file to read. The
+Agy's `plan` mode does not stop its file editor: a read-only Agy worker has written a file in the
+lead checkout. The runner therefore treats Agy like Kimi and custom CLIs for read-only work: it runs
+in a disposable worktree and is checked with git status afterwards (`verifyReadOnly`). Agy read-only
+reviewers cannot run shell commands: give them the diff as a file to read. The
 runner keeps slash expansion enabled in plan mode because agy 1.4.9 ignores `--mode plan` without
 it. Denied actions appear as `permissionDenials`; an empty denied response is a permission failure.
 Use Codex or Claude when a read-only unit needs shell commands.

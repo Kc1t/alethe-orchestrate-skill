@@ -100,7 +100,7 @@ PROVIDER_CAPABILITIES: Dict[str, Dict[str, bool]] = {
     },
     "agy": {
         "structuredOutput": True,
-        "readOnly": True,
+        "readOnly": False,
         "write": True,
         "resume": True,
         "tokenUsage": True,
