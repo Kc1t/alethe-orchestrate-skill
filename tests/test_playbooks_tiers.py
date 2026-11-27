@@ -306,6 +306,9 @@ class PlaybookSettingsTest(unittest.TestCase):
         self.assertEqual(runner.closest_effort("medium", ["low", "high"]), "high")
         self.assertEqual(runner.closest_effort("xhigh", ["none", "low"]), "low")
         self.assertIsNone(runner.closest_effort("high", []))
+        self.assertIsNone(runner.closest_effort("flash-low", ["low", "high"]))
+        self.assertIsNone(runner.closest_effort("high", ["turbo"]))
+        self.assertEqual(runner.closest_effort("high", ["turbo", "medium"]), "medium")
 
     def test_a_null_effort_drops_the_tier_effort_and_bad_effort_lists_are_refused(self):
         worker = self.resolve(self.plan(effort=None))["workers"][0]
@@ -328,6 +331,26 @@ class PlaybookSettingsTest(unittest.TestCase):
                 errors = runner.playbook_doctor(self.policy)
                 self.assertFalse(errors["valid"])
                 self.assertRegex(errors["error"], r"line \d+: " + message)
+
+    def test_prompt_flag_goes_last_and_needs_an_argument_prompt(self):
+        self.write_adapter_playbooks(adapter_extra="    modelFlag: --model\n    effortFlag: --effort\n    promptFlag: -p\n")
+        self.write_playbooks(self.playbooks.read_text(encoding="utf-8").replace(
+            "      - --no-interactive\n", "      - --no-auto-update\n", 1))
+        worker = self.resolve(self.plan("kiro", mode="write", isolate=True, effort="high"))["workers"][0]
+        with mock.patch.object(runner, "resolve_executable", side_effect=lambda name: name):
+            argv = runner.build_invocation(worker, self.root, self.root, {}, None, 30)[0]
+        self.assertEqual(argv[:-1], ["kiro-cli", "chat", "--no-auto-update", "--model", "kiro-fast", "--effort", "high", "-p"])
+        self.assertEqual(argv[-1], worker["task"])
+        self.write_playbooks(self.playbooks.read_text(encoding="utf-8").replace(
+            "    promptTransport: argument\n", "    promptTransport: stdin\n", 1))
+        errors = runner.playbook_doctor(self.policy)
+        self.assertFalse(errors["valid"])
+        self.assertRegex(errors["error"], r"line \d+: adapters.kiro.promptFlag needs promptTransport: argument")
+
+    def test_effort_support_is_a_provider_capability(self):
+        self.assertEqual({name for name, flags in runner.PROVIDER_CAPABILITIES.items() if not flags["effort"]}, {"kimi"})
+        self.assertEqual(runner.provider_efforts({}, "kimi", None), ([], "kimi takes no effort"))
+        self.assertEqual(runner.provider_efforts({}, "claude", "sonnet"), (None, ""))
 
     def test_workers_off_the_phase_provider_are_warned_in_validate_and_dry_run(self):
         self.write_adapter_playbooks()
@@ -355,6 +378,9 @@ class PlaybookSettingsTest(unittest.TestCase):
             "        provider: codex\n        readOnly: true", "        provider: kiro\n        readOnly: true", 1))
         hand_built = self.plan("custom", mode="write", isolate=True, command="/opt/bin/kiro-cli")
         self.assertEqual(self.resolve({**hand_built, "playbook": "complete", "phase": "review"})["phaseWarnings"], [])
+        windows_built = self.plan("custom", mode="write", isolate=True, command="C:\\Tools\\KIRO-CLI.cmd")
+        self.assertEqual(self.resolve({**windows_built, "playbook": "complete", "phase": "review"})["phaseWarnings"], [])
+        self.assertEqual(runner.command_name("C:\\Tools\\KIRO-CLI.cmd"), runner.command_name("/opt/bin/kiro-cli"))
         settings = {"playbooks": {"book": {"phases": [
             {"id": "build", "provider": "kiro", "rules": [{"if": "kiro-low", "use": {"provider": "codex"}}]},
             {"id": "build-final", "provider": "claude"},

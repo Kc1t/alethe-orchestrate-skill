@@ -128,7 +128,8 @@ as the worker's provider, such as `provider: "copilot"`, and the runner builds t
 from the entry: `command`, `args`, `promptTransport` and `outputFormat` come from it and may not be
 set on the worker, the tier's model and effort go through `modelFlag` and `effortFlag`, and
 `denyArgs` repeats once per denied command with `{command}` replaced, all after `args`. With
-`args`, or just before a last flag that takes an argument prompt, such as Copilot's `-p`. A model
+`promptFlag`, such as Copilot's `-p`, the runner adds that flag last, right before the prompt;
+without it, a last argument that is a flag is taken to be the prompt flag and they go before it. A model
 without its flag is refused. An effort without its flag, or one the model's `efforts` list in
 `models` leaves out, becomes a decision in `dry-run` that `run` refuses until the user chooses
 (see Effort decisions in SKILL.md). Use `provider: "custom"` only for a CLI with no entry.

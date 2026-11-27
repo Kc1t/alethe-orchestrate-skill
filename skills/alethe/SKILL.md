@@ -265,11 +265,13 @@ does. Stop a wave that is no longer useful with `stop`; workers that already ran
 adapter without `effortFlag`, Kimi, or a model whose `models` entry lists other `efforts`. `run`
 refuses that plan. Never drop or change the effort silently. For each decision:
 
-1. Ask the user in a short message, not a blocking question tool, which cannot time out: change the
-   provider, the effort or the model? Offer only kinds with options in `decisions`, and name the
-   default you will apply after 2 minutes (`defaultLabel`).
-2. Start a 120-second timer that wakes you, then end your turn; in Claude Code, `sleep 120` in the
-   shell tool's background mode. Stop it when the user answers.
+1. Ask the user in a short message rather than a question tool that waits without a timeout:
+   change the provider, the effort or the model? Offer only kinds with options in `decisions`, and
+   name the default you will apply after 2 minutes (`defaultLabel`). An effort name the runner
+   cannot rank, such as a CLI's own variant name, has no default: say so and wait for the answer.
+2. Start a 120-second timer that wakes you, then end your turn: your harness's wake-up or
+   background-task tool, or a background `sleep 120` (POSIX shell) or `Start-Sleep -Seconds 120`
+   (PowerShell). Stop it when the user answers.
 3. Once the user picks a kind, check what is really possible for it: the efforts the CLI's help or
    the model's `models` entry accept, the models its model list shows, or the providers in
    `options.provider` (an unverified one has no `models` entry, so check its CLI). Send the user

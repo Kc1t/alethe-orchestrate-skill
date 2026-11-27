@@ -80,6 +80,7 @@ between checks; new session files are discovered at the next due scan.
 | `command`, `args` | The executable and the arguments before the prompt |
 | `promptTransport`, `outputFormat` | As in a custom worker: `stdin` or `argument`; `text`, `json` or `jsonl` |
 | `modelFlag`, `effortFlag` | The flags that take a model id and an effort, when the CLI has them |
+| `promptFlag` | The flag that takes an argument prompt, such as `-p`; the runner adds it last, before the prompt |
 | `denyArgs` | Arguments repeated once per denied command, `{command}` replaced, such as `[--deny-tool, "shell({command})"]` |
 | `checked` | The help command that confirmed the invocation, and when |
 

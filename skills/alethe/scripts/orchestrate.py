@@ -88,6 +88,7 @@ PROVIDER_CAPABILITIES: Dict[str, Dict[str, bool]] = {
         "write": True,
         "resume": True,
         "tokenUsage": True,
+        "effort": True,
     },
     "claude": {
         "structuredOutput": True,
@@ -95,6 +96,7 @@ PROVIDER_CAPABILITIES: Dict[str, Dict[str, bool]] = {
         "write": True,
         "resume": True,
         "tokenUsage": True,
+        "effort": True,
     },
     "agy": {
         "structuredOutput": True,
@@ -102,6 +104,7 @@ PROVIDER_CAPABILITIES: Dict[str, Dict[str, bool]] = {
         "write": True,
         "resume": True,
         "tokenUsage": True,
+        "effort": True,
     },
     "kimi": {
         "structuredOutput": True,
@@ -109,6 +112,7 @@ PROVIDER_CAPABILITIES: Dict[str, Dict[str, bool]] = {
         "write": True,
         "resume": True,
         "tokenUsage": False,
+        "effort": False,
     },
     "custom": {
         "structuredOutput": False,
@@ -116,6 +120,7 @@ PROVIDER_CAPABILITIES: Dict[str, Dict[str, bool]] = {
         "write": True,
         "resume": False,
         "tokenUsage": False,
+        "effort": True,
     },
 }
 STRATEGY_ALIASES = {"performance": "parallel"}
@@ -379,7 +384,6 @@ PLAYBOOK_PHASE_ENUMS = {
 ADAPTER_ENUMS = {"promptTransport": ("stdin", "argument"), "outputFormat": ("text", "json", "jsonl")}
 ADAPTER_WORKER_FIELDS = ("command", "args", "promptTransport", "outputFormat")
 EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-NO_EFFORT_PROVIDERS = ("kimi",)
 CONFINED_PROVIDERS = ("codex", "claude")
 EFFORT_DECISION_SECONDS = 120
 CHECKOUT_GUARD_PATH_LIMIT = 50
@@ -789,9 +793,11 @@ def playbook_structure_errors(data: Any) -> List[str]:
         for field, choices in ADAPTER_ENUMS.items():
             if field in adapter and adapter[field] not in choices:
                 problem(adapter, field, f"{where}.{field}", f"must be one of {', '.join(choices)}")
-        for field in ("modelFlag", "effortFlag"):
+        for field in ("modelFlag", "effortFlag", "promptFlag"):
             if field in adapter and (not isinstance(adapter[field], str) or not adapter[field].startswith("-")):
                 problem(adapter, field, f"{where}.{field}", "must be a flag such as --model")
+        if "promptFlag" in adapter and adapter.get("promptTransport", "stdin") != "argument":
+            problem(adapter, "promptFlag", f"{where}.promptFlag", "needs promptTransport: argument")
         deny = adapter.get("denyArgs")
         if deny is not None and (not isinstance(deny, list) or not deny or any(not isinstance(arg, str) for arg in deny)
                 or not any("{command}" in arg for arg in deny)):
@@ -2147,14 +2153,18 @@ def phase_providers(settings: Dict[str, Any], playbook: Optional[str], phase: Op
     return {"phase": f"{playbook}/{step['id']}", "providers": allowed}
 
 
+def command_name(command: str) -> str:
+    return Path(command.replace("\\", "/")).stem.casefold()
+
+
 def worker_provider_label(worker: Dict[str, Any], adapters: Dict[str, Any]) -> str:
     if worker.get("adapter"):
         return worker["adapter"]
     if worker["provider"] != "custom":
         return worker["provider"]
-    name = Path(worker["command"]).name
+    name = command_name(worker["command"])
     for adapter_id, adapter in adapters.items():
-        if isinstance(adapter, dict) and isinstance(adapter.get("command"), str) and Path(adapter["command"]).name == name:
+        if isinstance(adapter, dict) and isinstance(adapter.get("command"), str) and command_name(adapter["command"]) == name:
             return adapter_id
     return Path(worker["command"]).stem
 
@@ -2189,7 +2199,7 @@ def provider_efforts(
     adapter = (settings.get("adapters") or {}).get(provider)
     if isinstance(adapter, dict) and not adapter.get("effortFlag"):
         return [], f"adapters.{provider} has no effortFlag"
-    if provider in NO_EFFORT_PROVIDERS:
+    if not PROVIDER_CAPABILITIES.get(provider, {}).get("effort", True):
         return [], f"{provider} takes no effort"
     efforts = model_efforts(settings, provider, model)
     if efforts is None:
@@ -2199,11 +2209,12 @@ def provider_efforts(
 
 
 def closest_effort(effort: str, choices: Sequence[str]) -> Optional[str]:
-    if not choices:
-        return None
     ranks = {name: index for index, name in enumerate(EFFORT_ORDER)}
-    wanted = ranks.get(effort, ranks["medium"])
-    return min(choices, key=lambda name: (abs(ranks.get(name, wanted) - wanted), -ranks.get(name, wanted)))
+    known = [name for name in choices if name in ranks]
+    if effort not in ranks or not known:
+        return None
+    wanted = ranks[effort]
+    return min(known, key=lambda name: (abs(ranks[name] - wanted), -ranks[name]))
 
 
 def effort_decision(worker: Dict[str, Any], settings: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -2437,7 +2448,8 @@ def validate_plan(
             adapter = adapters[adapter_id]
             normalized.update(validate_custom(adapter_worker(item, adapter_id, adapter, worker_id), worker_id, policy["trust"]))
             normalized.update({"adapter": adapter_id, "modelFlag": adapter.get("modelFlag"),
-                               "effortFlag": adapter.get("effortFlag"), "denyArgs": adapter.get("denyArgs")})
+                               "effortFlag": adapter.get("effortFlag"), "denyArgs": adapter.get("denyArgs"),
+                               "promptFlag": adapter.get("promptFlag")})
         elif requested_provider == "custom":
             normalized.update(validate_custom(item, worker_id, policy["trust"]))
         chosen_provider = choose_provider(requested_provider, normalized, policy)
@@ -2982,10 +2994,13 @@ def build_invocation(
     ]
     pinned += [arg.replace("{command}", command) for command in denied_commands(worker.get("trust"))
                for arg in (worker.get("denyArgs") or [])]
-    at = len(custom_args)
-    if pinned and worker["promptTransport"] == "argument" and custom_args and custom_args[-1].startswith("-"):
-        at -= 1
-    custom_args[at:at] = pinned
+    if worker.get("promptFlag"):
+        custom_args += [*pinned, worker["promptFlag"]]
+    else:
+        at = len(custom_args)
+        if pinned and worker["promptTransport"] == "argument" and custom_args and custom_args[-1].startswith("-"):
+            at -= 1
+        custom_args[at:at] = pinned
     check_custom_safety(custom_args, worker.get("allowUnsafe", False), worker.get("trust", {}), worker.get("id", "?"))
     stdin_prompt = worker["promptTransport"] == "stdin"
     if not stdin_prompt:
