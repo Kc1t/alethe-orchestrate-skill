@@ -100,7 +100,7 @@ pode conceder essas permissões.
   `dd` e `git push/commit/reset/checkout/clean`, escolhidos por plataforma e escritos na sintaxe de
   regras de cada CLI. `trust.deniedCommands` substitui a lista. Workers Claude de escrita podem
   rodar qualquer outro comando de shell, para executar as próprias verificações.
-- **Só leitura conferido:** Agy, Kimi e CLIs customizadas não garantem só leitura, então seus
+- **Só leitura conferido:** Agy, Kimi, OpenCode e CLIs customizadas não garantem só leitura, então seus
   workers só leitura rodam numa worktree descartável e o git status confirma depois que nada foi
   escrito.
 - **Guarda do checkout:** só o Codex fica confinado à sua worktree. Quando workers isolados de
@@ -191,6 +191,7 @@ O playbook é um ponto de partida. `skip`, `add`, `switch` e `freeform` mudam el
 | <img src="./docs/assets/agents/codex.png" width="28" height="28" alt=""><br>**Codex** | `codex` | sandbox `read-only` | sandbox `workspace-write` | ✓ | Tokens |
 | <img src="./docs/assets/agents/antigravity.png" width="28" height="28" alt=""><br>**Antigravity** | `agy` | modo `plan`, numa worktree conferida | modo `accept-edits` | ✓ | Tokens |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/agents/kimi-dark.svg"><img src="./docs/assets/agents/kimi-light.svg" width="28" height="28" alt=""></picture><br>**Kimi Code** | `kimi` | Worktree conferida | Modo prompt, com regras de negação na própria worktree | ✓ | Nada |
+| <img src="./docs/assets/agents/opencode.svg" width="28" height="28" alt=""><br>**OpenCode** | `opencode` | Worktree conferida | Regras de negação da sessão | ✓ | Tokens e custo |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/agents/shell-dark.svg"><img src="./docs/assets/agents/shell-light.svg" width="28" height="28" alt=""></picture><br>**Qualquer outra CLI** | o seu adapter | Worktree conferida | A flag de escrita mais restrita dela | | O que a saída trouxer |
 
 Qualquer outra CLI com modo não interativo, como Kiro, Copilot CLI ou Gemini CLI, roda como worker customizado.

@@ -72,7 +72,7 @@ between checks; new session files are discovered at the next due scan.
 
 ## Providers
 
-`claude`, `codex`, `agy` and `kimi` have built-in adapters. Any other CLI, such as `kiro`,
+`claude`, `codex`, `agy`, `kimi` and `opencode` have built-in adapters. Any other CLI, such as `kiro`,
 `copilot` or `gemini`, runs as a `custom` worker built from its entry in `adapters`:
 
 | Field | Meaning |
@@ -178,6 +178,7 @@ both `validate` and `dry-run` warn even when an effort is set.
 | `codex` | `5h`, `week` | week |
 | `agy` | `gemini`, `claude` (plus `gpt`) | none |
 | `kimi` | `5h`, `week` (plus `month`) | week |
+| `opencode` | `credits` | monthly credits |
 | `kiro` | `credits` | monthly credits |
 | `copilot` | `premium` | monthly premium requests |
 | `gemini` | `day` | none |

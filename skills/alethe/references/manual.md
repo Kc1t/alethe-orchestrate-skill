@@ -24,11 +24,11 @@ commands in [providers.md](providers.md)); an empty list denies none.
 
 Worker environments remove names ending in `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD` or
 `_CREDENTIALS` (case-insensitive), except provider auth prefixes: Claude `ANTHROPIC_`/`CLAUDE_CODE_`,
-Codex `OPENAI_`/`CODEX_`, Agy `GEMINI_`/`GOOGLE_`, Kimi `MOONSHOT_`/`KIMI_`; custom has none.
+Codex `OPENAI_`/`CODEX_`, Agy `GEMINI_`/`GOOGLE_`, Kimi `MOONSHOT_`/`KIMI_`, OpenCode `OPENCODE_`; custom has none.
 `trust.workerEnv` explicitly allows additional variable names. Never put secrets in task text.
 `ALETHE_ORCHESTRATE_WORKER=1` is an advisory nesting guard: a worker with shell access can unset it.
 
-Read-only requires Codex or Claude; Agy (its plan mode still edits files), Kimi and custom CLIs
+Read-only requires Codex or Claude; Agy (its plan mode still edits files), Kimi, OpenCode and custom CLIs
 must use write mode in a disposable isolated worktree. Agy read-only reviewers need a diff file because plan mode cannot run shell commands.
 Unreadable safety help prevents Claude/Codex launches; readable older help keeps optional-flag
 compatibility. Claude uses only user settings when the CLI supports `--setting-sources`.
@@ -51,7 +51,7 @@ Run these yourself, in one batch, and keep only the answers:
 | What | How |
 | --- | --- |
 | Python | `python --version`, `python3 --version`, `py --version`; any 3.9+ means the runner is an option |
-| Worker CLIs | `<cli> --version` for `claude`, `codex`, `agy`, `kimi`, plus any other agent CLI on PATH |
+| Worker CLIs | `<cli> --version` for `claude`, `codex`, `agy`, `kimi`, `opencode`, plus any other agent CLI on PATH |
 | Logged in | a one-word prompt on the cheap tier, only for a CLI you plan to use; an auth error means "log in first" |
 | Git | `git rev-parse --show-toplevel` and `git status --porcelain`; worktrees need a repository |
 | Saved setup | the playbooks copy, `alethe-playbooks.yaml` in `%APPDATA%\Alethe\` on Windows or `~/.config/alethe/` elsewhere; otherwise `playbooks.yaml` in this skill |
@@ -137,6 +137,7 @@ codex --disable multi_agent exec --sandbox read-only|workspace-write --json --ou
 claude --print --output-format stream-json --verbose --permission-mode plan|acceptEdits --disallowedTools Agent,Workflow [Bash(<cmd>:*)...] [--allowedTools Bash] --strict-mcp-config --model <m> --effort <e>  < task.md
 agy --output-format json --mode plan|accept-edits --print-timeout <s>s --add-dir <cwd> --model <m> [--settings <file>] "--print=<task>"
 kimi --output-format stream-json --model <m> "--prompt=<task>"
+OPENCODE_CONFIG_CONTENT=<rules> opencode run --standalone --format json --archived --model <m>[#<e>] "<task>"
 ```
 
 - Drop `--model` or `--effort` only when the tier leaves it empty. Check `--help` once for flags you
@@ -146,11 +147,14 @@ kimi --output-format stream-json --model <m> "--prompt=<task>"
   `<s>` seconds in PowerShell. In Claude Code, launch with `run_in_background` and wait for the
   completion notice. With the Python runner, use `run <plan> --in current --detach` and repeat
   `wait [--timeout N]` (maximum 540 seconds per call) until `done` is true.
-- Agy and Kimi take the task as an argument; keep it short and point to files instead.
+- Agy, Kimi and OpenCode take the task as an argument; keep it short and point to files instead.
 - Start each worker from its own cwd (`cd` first), so `PWD` matches it: opencode follows `$PWD`.
 - For a write worker, deny the commands in Denied commands ([providers.md](providers.md)): Claude
   gets `--allowedTools Bash` plus one `Bash(<cmd>:*)` per command after `--disallowedTools`; Agy
-  gets `--settings <file>` holding `{"permissions": {"allow": ["command(*)"], "deny": ["command(<cmd>)"]}}`.
+  gets `--settings <file>` holding `{"permissions": {"allow": ["command(*)"], "deny": ["command(<cmd>)"]}}`;
+  OpenCode gets `OPENCODE_CONFIG_CONTENT` holding `{"permission": {"bash": {"*": "allow", "<cmd>": "deny",
+  "<cmd> *": "deny"}, "external_directory": "deny", "task": "deny"}}`, plus `"edit": "deny"` for a
+  read-only worker. Keep `--standalone`: a running OpenCode service ignores that variable.
 - Never use bypass flags such as `--dangerously-skip-permissions` or `--yolo` unless the user asked.
 
 ## 5. Read results
@@ -163,6 +167,7 @@ Read only what the report needs, never the full stream:
 | Codex | `result.md` | `usage` on the `turn.completed` events | `thread_id` on `thread.started` |
 | Agy | `result` in the JSON | when present | `conversation` id when present |
 | Kimi | last assistant message | when present | `session` id when present |
+| OpenCode | `text` events, last one | `tokens` and `cost` on each `step_finish`, summed | `sessionID` |
 
 Keep cache reads separate from other reported tokens. Codex `input_tokens` includes
 `cached_input_tokens`, so subtract those reads for the non-cache total; Claude reports

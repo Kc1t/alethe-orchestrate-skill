@@ -97,7 +97,7 @@ only at your explicit request; a plan cannot authorize them.
   `dd` and `git push/commit/reset/checkout/clean`, chosen per platform and written in each CLI's own
   rule syntax. `trust.deniedCommands` replaces the list. Claude write workers may run every other
   shell command, so they can run their own checks.
-- **Checked read-only:** Agy, Kimi and custom CLIs cannot enforce read-only, so their read-only
+- **Checked read-only:** Agy, Kimi, OpenCode and custom CLIs cannot enforce read-only, so their read-only
   workers run in a disposable worktree and git status confirms afterwards that they wrote nothing.
 - **Checkout guard:** only Codex is confined to its worktree. When isolated workers on other CLIs
   run, each source checkout and its submodules are compared before and after the wave, and the
@@ -187,6 +187,7 @@ A playbook is a starting point. `skip`, `add`, `switch` and `freeform` change it
 | <img src="./docs/assets/agents/codex.png" width="28" height="28" alt=""><br>**Codex** | `codex` | `read-only` sandbox | `workspace-write` sandbox | ✓ | Tokens |
 | <img src="./docs/assets/agents/antigravity.png" width="28" height="28" alt=""><br>**Antigravity** | `agy` | `plan` mode, in a checked worktree | `accept-edits` mode | ✓ | Tokens |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/agents/kimi-dark.svg"><img src="./docs/assets/agents/kimi-light.svg" width="28" height="28" alt=""></picture><br>**Kimi Code** | `kimi` | Checked worktree | Prompt mode, with deny rules in its own worktree | ✓ | Nothing |
+| <img src="./docs/assets/agents/opencode.svg" width="28" height="28" alt=""><br>**OpenCode** | `opencode` | Checked worktree | Session deny rules | ✓ | Tokens and cost |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/agents/shell-dark.svg"><img src="./docs/assets/agents/shell-light.svg" width="28" height="28" alt=""></picture><br>**Any other CLI** | your adapter | Checked worktree | Its narrowest write flag | | Whatever its output carries |
 
 Any other CLI with a non-interactive mode, such as Kiro, Copilot CLI or Gemini CLI, runs as a custom worker.

@@ -7,7 +7,8 @@ find out; skip answers already given or saved in the policy, playbooks or prices
 
 ## 1. Take inventory
 
-1. Run `doctor` for the built-in CLIs: Codex, Claude Code, Agy / Antigravity and Kimi Code. A CLI
+1. Run `doctor` for the built-in CLIs: Codex, Claude Code, Agy / Antigravity, Kimi Code and
+   OpenCode. A CLI
    with `loggedIn: false` goes in the notes with "log in first", not in `providers`; a run on it
    would fail with `auth_required`.
 2. Look on PATH for other agent CLIs, such as `gemini`, `kiro-cli`, `copilot` or `opencode`, and for

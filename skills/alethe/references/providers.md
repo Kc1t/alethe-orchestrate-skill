@@ -12,6 +12,7 @@ argument restrictions in the Windows section below.
 | Claude Code | `claude` | permission mode `plan` | `acceptEdits` | `--resume` | stream JSON |
 | Agy / Antigravity | `agy` | mode `plan`, in a checked worktree (see below) | `accept-edits` | `--conversation` | JSON result |
 | Kimi Code | `kimi` | none (see below) | prompt mode | `--session` | stream JSON |
+| OpenCode | `opencode` | editors denied, in a checked worktree (see below) | `run --standalone` with permission rules | `--session` | JSON events |
 
 `antigravity` is accepted as an alias for `agy` in plans.
 
@@ -34,11 +35,12 @@ codex --disable multi_agent exec --sandbox read-only|workspace-write --json --ou
 claude --print --output-format stream-json --verbose --permission-mode plan|acceptEdits --disallowedTools Agent,Workflow [Bash(<cmd>:*)...] [--allowedTools Bash] --strict-mcp-config [--max-budget-usd <cap>]
 agy --output-format json --mode plan|accept-edits --print-timeout <seconds>s --add-dir <cwd> [--settings <session file>] --print=<task>
 kimi --output-format stream-json --prompt=<task>
+opencode run --standalone --format json --archived [--model <provider/model>[#<effort>]] <task>
 ```
 
 Codex and Claude receive the task through standard input. Agy and Kimi require it attached to the
 prompt flag: Agy's `--print` otherwise swallows the next flag as the prompt and ignores the real
-one. Because the prompt is an argument for them, validation refuses a task longer than about 30,000
+one. OpenCode takes it as the last argument. Because the prompt is an argument for them, validation refuses a task longer than about 30,000
 characters on Windows or 100,000 elsewhere. Keep stdout and stderr in separate files and enforce an
 external deadline even when a provider also offers its own timeout.
 
@@ -46,7 +48,8 @@ external deadline even when a provider also offers its own timeout.
 
 - **Subagents.** Codex workers run with its `multi_agent` features disabled and Claude workers with
   the `Agent` and `Workflow` tools denied when the installed CLIs advertise those flags. Isolated
-  Kimi workers get deny rules for `Agent` and `AgentSwarm` (below). Agy, other Kimi and custom
+  Kimi workers get deny rules for `Agent` and `AgentSwarm` and OpenCode workers a `task` deny rule
+  (below). Agy, other Kimi and custom
   workers rely on the worker contract. Every worker also runs with `ALETHE_ORCHESTRATE_WORKER=1`,
   and `run` refuses to start inside a worker.
 - **MCP servers.** Codex gets an empty `mcp_servers` table and Claude `--strict-mcp-config`, so
@@ -70,7 +73,8 @@ that the worker's checks may not have run. Agy's JSON result carries no denials,
 One list of shell commands is denied to every worker, each provider in its own rule syntax: Claude
 `--disallowedTools Bash(<cmd>:*)` (and `PowerShell(<cmd>:*)` on Windows), Agy `permissions.deny`
 `command(<cmd>)` in its session settings, and an adapter through its `denyArgs` template. Deny rules
-win over allows. An isolated Kimi worker gets them as rules in its worktree (below). Codex relies on
+win over allows. An isolated Kimi worker gets them as rules in its worktree and an OpenCode worker
+in its session configuration (below). Codex relies on
 its sandbox instead. The default list depends on the platform: Unix gets `sudo`, `su`, `doas`, `rm`,
 `dd`, `shred`, `chown`, `shutdown`, `reboot`, `poweroff` and `git push/commit/reset/checkout/clean`;
 Linux adds `pkexec`, `mkfs` and `systemctl`; macOS adds `diskutil` and `launchctl`; Windows adds
@@ -98,6 +102,18 @@ in a disposable worktree and is checked with git status afterwards (`verifyReadO
 reviewers cannot run shell commands: give them the diff as a file to read. The
 runner keeps slash expansion enabled in plan mode because agy 1.4.9 ignores `--mode plan` without
 it. Denied actions appear as `permissionDenials`; an empty denied response is a permission failure.
+
+OpenCode workers run `opencode run --standalone`, and the runner passes them a session-only
+configuration through `OPENCODE_CONFIG_CONTENT`, which OpenCode merges with the user's own
+configuration and login. It allows every shell command except the denied ones (`permission.bash`,
+each as `<cmd>` and `<cmd> *`), denies `external_directory` so the editors cannot write outside the
+cwd, and denies `task` so the worker cannot start subagents; a read-only worker also gets `edit`
+denied, which removes OpenCode's write and edit tools. `--standalone` is required: a running
+OpenCode background service ignores that configuration. Its shell can still write outside the cwd,
+so a read-only worker runs in a disposable worktree and is checked with git status afterwards, as
+for Agy. The effort goes into the model as OpenCode's `#<variant>` suffix, so an effort without a
+model becomes an effort decision. Denied calls appear as `permissionDenials`, and each `step_finish` event's tokens
+and cost are summed into the worker's metrics.
 Use Codex or Claude when a read-only unit needs shell commands.
 
 ## Windows
@@ -112,8 +128,8 @@ read runs through `cmd.exe` only when no argument holds a newline, a quote, `&`,
 ## Resuming
 
 Copy a successful worker's `sessionId` into a later worker's `resume` field. Keep the provider the
-same. Codex resumes with the sandbox of the new worker's mode and its effort; Claude, Agy and Kimi
-keep the settings of the original session. Claude streams its events, so a Claude worker that timed
+same. Codex resumes with the sandbox of the new worker's mode and its effort; Claude, Agy, Kimi and
+OpenCode keep the settings of the original session. Claude streams its events, so a Claude worker that timed
 out or went quiet still leaves its session id for runner strategy `rescue`.
 
 Resume only a closely related follow-up. If no session ID was emitted, create a new worker with a
@@ -146,7 +162,7 @@ without its flag is refused. An effort without its flag, or one the model's `eff
 `models` leaves out, becomes a decision in `dry-run` that `run` refuses until the user chooses
 (see Effort decisions in SKILL.md). Use `provider: "custom"` only for a CLI with no entry.
 
-Custom adapters, Kimi, Agy and Claude are not confined to their cwd, so they can write outside
+Custom adapters, Kimi, Agy, OpenCode and Claude are not confined to their cwd, so they can write outside
 their worktree: their shell commands can reach any path, Claude's included, since its write workers
 get Bash to run their own checks. Only Codex is confined, by its sandbox. When they run with `isolate: true`, `run` snapshots each source checkout and its
 submodules before and after the wave and reports the difference as `checkoutGuard`; the lead
