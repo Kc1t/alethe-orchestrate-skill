@@ -178,7 +178,7 @@ class RunnerTest(Fixtures):
         self.assertIn("Check with git status/diff", orchestrate.render_status(report))
         self.assertIn("with git status and git diff before integrating", orchestrate.render_markdown(report))
 
-    def test_checkout_guard_is_clean_when_workers_stay_and_skips_confined_providers(self):
+    def test_checkout_guard_is_clean_when_workers_stay_and_skips_only_codex(self):
         repo = self.make_repo()
         plan = self.write_plan("clean", {"version": 1, "workers": [
             self.worker("stays", "write", ["write", "inside.txt"], "text", repo, isolate=True),
@@ -192,7 +192,7 @@ class RunnerTest(Fixtures):
             {"id": "b", "provider": "codex", "isolate": True, "cwd": str(repo)},
             {"id": "c", "provider": "agy", "isolate": False, "cwd": str(repo)},
         ]
-        self.assertEqual(orchestrate.guarded_checkouts(workers), {})
+        self.assertEqual(orchestrate.guarded_checkouts(workers), {str(repo.resolve()): ["a"]})
 
     def test_checkout_guard_ignores_files_of_a_writer_meant_for_the_main_checkout(self):
         _, orchestration = self.run_two_waves()

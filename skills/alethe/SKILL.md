@@ -333,7 +333,7 @@ refuses that plan. Never drop or change the effort silently. For each decision:
 8. Read `state.json`, each `outcome.json` (its `workerStatus`, `failureKind` and
    `readOnlyViolation` first), the concise `result.md`, and writer `diff.patch` files. Do not load
    raw logs unless diagnosing a failure. When a wave ran isolated workers on providers that cannot
-   be confined to their worktree (all but Codex and Claude), `checkoutGuard` compares each source
+   be confined to their worktree (all but Codex), `checkoutGuard` compares each source
    checkout and its submodules before and after the wave. Whatever its status, run `git status` and
    `git diff` yourself in every listed root, and inside each changed submodule, before reviewing or
    integrating worker diffs. Show the user any change and ask before keeping, moving or discarding

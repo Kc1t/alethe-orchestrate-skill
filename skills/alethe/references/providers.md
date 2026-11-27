@@ -134,8 +134,9 @@ without its flag is refused. An effort without its flag, or one the model's `eff
 `models` leaves out, becomes a decision in `dry-run` that `run` refuses until the user chooses
 (see Effort decisions in SKILL.md). Use `provider: "custom"` only for a CLI with no entry.
 
-Custom adapters, Kimi and Agy are not confined to their cwd, so they can write outside their
-worktree. When they run with `isolate: true`, `run` snapshots each source checkout and its
+Custom adapters, Kimi, Agy and Claude are not confined to their cwd, so they can write outside
+their worktree: their shell commands can reach any path, Claude's included, since its write workers
+get Bash to run their own checks. Only Codex is confined, by its sandbox. When they run with `isolate: true`, `run` snapshots each source checkout and its
 submodules before and after the wave and reports the difference as `checkoutGuard`; the lead
 still checks with `git status` and `git diff`.
 
