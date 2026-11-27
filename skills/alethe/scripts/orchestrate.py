@@ -4048,8 +4048,9 @@ def run_worker(
                     checkouts.leave(root, worker_id)
                 tracker.finish(worker_id, {})
                 return settle(status="skipped", error="stopped on request", failureKind="stopped")
-            process = start_process(args, cwd, stdin_mode, stdout_file, stderr_file,
-                                    worker_environment(worker["provider"], worker.get("trust")))
+            environment = worker_environment(worker["provider"], worker.get("trust"))
+            environment["PWD"] = str(cwd)
+            process = start_process(args, cwd, stdin_mode, stdout_file, stderr_file, environment)
             registry.add(process)
             outcome["pid"] = process.pid
             outcome["processStartTime"] = process_start_time(process.pid)
