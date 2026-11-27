@@ -226,6 +226,32 @@ DENIED_COMMANDS = {
 CLAUDE_SHELL_TOOLS = ("Bash", "PowerShell") if sys.platform == "win32" else ("Bash",)
 
 
+KIMI_RULES_PATH = ".kimi-code/local.toml"
+KIMI_TRUST_ENV = "KIMI_CODE_TRUST_WORKSPACE"
+KIMI_SUBAGENT_TOOLS = ("Agent", "AgentSwarm")
+KIMI_EDIT_TOOLS = ("Edit", "Write")
+
+
+def kimi_command_patterns(command: str) -> List[str]:
+    tails = ["", " *", " */**"]
+    return ([f"{command}{tail}" for tail in tails] + [f"*[;&|] {command}{tail}" for tail in tails]
+            + [f"**/*[;&|] {command}{tail}" for tail in tails])
+
+
+def write_kimi_rules(worktree: Path, trust: Optional[Dict[str, Any]], read_only: bool) -> bool:
+    target = worktree / KIMI_RULES_PATH
+    if target.exists():
+        return False
+    patterns = [*KIMI_SUBAGENT_TOOLS, *(KIMI_EDIT_TOOLS if read_only else ())]
+    patterns += [f"Bash({pattern})" for command in denied_commands(trust) for pattern in kimi_command_patterns(command)]
+    lines = ["# Written by Alethe for one worker: Kimi checks deny rules before its prompt mode approves a tool."]
+    for pattern in patterns:
+        lines += ["", "[[permission.rules]]", 'decision = "deny"', f"pattern = {json.dumps(pattern)}"]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return True
+
+
 def denied_commands(trust: Optional[Dict[str, Any]]) -> Tuple[str, ...]:
     configured = (trust or {}).get("deniedCommands")
     if configured is not None:
@@ -3568,7 +3594,9 @@ def classify_result(
     return "succeeded", text, values, None
 
 
-def capture_diff(cwd: Path, worker_dir: Path, isolated: bool) -> Tuple[Optional[Path], Optional[str]]:
+def capture_diff(
+    cwd: Path, worker_dir: Path, isolated: bool, hidden: Sequence[str] = ()
+) -> Tuple[Optional[Path], Optional[str]]:
     if not in_git_worktree(cwd):
         return None, None
     try:
@@ -3581,11 +3609,16 @@ def capture_diff(cwd: Path, worker_dir: Path, isolated: bool) -> Tuple[Optional[
             paths = [
                 value.decode("utf-8", errors="surrogateescape")
                 for value in untracked.split(b"\0")
-                if value
+                if value and value.decode("utf-8", errors="surrogateescape") not in hidden
             ]
             if paths:
                 run_git(cwd, ["add", "-N", "--", *paths])
         status = run_git(cwd, ["status", "--short"])
+        if hidden:
+            def runner_file(line: bytes) -> bool:
+                entry = line[3:].decode("utf-8", errors="surrogateescape").strip()
+                return any(path == entry or (entry.endswith("/") and path.startswith(entry)) for path in hidden)
+            status = b"".join(line for line in status.splitlines(keepends=True) if not runner_file(line))
         (worker_dir / "status.txt").write_bytes(status)
         patch = run_git(cwd, ["diff", "--binary", "HEAD"])
     except PlanError as error:
@@ -3611,14 +3644,16 @@ def porcelain_paths(status: bytes) -> List[str]:
     return sorted(paths)
 
 
-def written_in_worktree(cwd: Path, diff_error: Optional[str]) -> Tuple[Optional[List[str]], Optional[bool]]:
+def written_in_worktree(
+    cwd: Path, diff_error: Optional[str], hidden: Sequence[str] = ()
+) -> Tuple[Optional[List[str]], Optional[bool]]:
     if diff_error:
         return None, None
     try:
         status = run_git(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=no"])
     except PlanError:
         return None, None
-    paths = porcelain_paths(status)
+    paths = [path for path in porcelain_paths(status) if path not in hidden]
     return paths[:MAX_LISTED_PATHS], bool(paths)
 
 
@@ -3795,6 +3830,19 @@ def extract_details(values: Sequence[Any]) -> Dict[str, List[str]]:
             content = result.get("content") if isinstance(result, dict) else result
             if isinstance(content, str) and content.lstrip().startswith("Permission"):
                 denials.append(commands.get(str(data.get("toolCallId")), str(data.get("toolName") or "tool")))
+        for call in value.get("tool_calls") or [] if value.get("role") == "assistant" else []:
+            function = call.get("function") if isinstance(call, dict) else None
+            if isinstance(function, dict):
+                try:
+                    arguments = json.loads(function.get("arguments") or "{}")
+                except ValueError:
+                    arguments = {}
+                command = arguments.get("command") if isinstance(arguments, dict) else None
+                name = str(function.get("name") or "tool")
+                commands[str(call.get("id"))] = f"{name}: {command}" if isinstance(command, str) else name
+        content = value.get("content")
+        if value.get("role") == "tool" and isinstance(content, str) and "was denied by permission rule" in content:
+            denials.append(commands.get(str(value.get("tool_call_id")), "tool"))
         for raw in (value.get("permission_denials"), value.get("denied_actions")):
             if isinstance(raw, list):
                 denials.extend(str(item.get("tool_name") or item.get("toolName") or item.get("display_name")
@@ -4121,6 +4169,9 @@ def run_worker(
     metrics: Dict[str, Any] = {}
     try:
         cwd = prepare_worktree(worker, run_id) if worker["isolate"] else Path(worker["cwd"])
+        kimi_rules = (worker["provider"] == "kimi" and worker["isolate"]
+                      and write_kimi_rules(cwd, worker.get("trust"), worker["mode"] == "read-only"))
+        hidden = [KIMI_RULES_PATH] if kimi_rules else []
         outcome.update(cwd=str(cwd), worktree=str(cwd) if worker["isolate"] else None)
         timeout = worker["timeoutSeconds"]
         remaining_wall = tracker.remaining_wall()
@@ -4156,6 +4207,8 @@ def run_worker(
                 return settle(status="skipped", error="stopped on request", failureKind="stopped")
             environment = worker_environment(worker["provider"], worker.get("trust"))
             environment["PWD"] = str(cwd)
+            if kimi_rules:
+                environment[KIMI_TRUST_ENV] = "true"
             process = start_process(args, cwd, stdin_mode, stdout_file, stderr_file, environment)
             registry.add(process)
             outcome["pid"] = process.pid
@@ -4185,11 +4238,11 @@ def run_worker(
             status, error, kind, reset_hint = "stopped", "stopped on request", "stopped", None
         verify = worker.get("verifyReadOnly", False)
         diff_path, diff_error = (
-            capture_diff(cwd, worker_dir, worker["isolate"]) if worker["mode"] == "write" or verify else (None, None)
+            capture_diff(cwd, worker_dir, worker["isolate"], hidden) if worker["mode"] == "write" or verify else (None, None)
         )
         touched = dirty_before = violation = None
         if verify:
-            touched, violation = written_in_worktree(cwd, diff_error)
+            touched, violation = written_in_worktree(cwd, diff_error, hidden)
         writer_nearby = any(mode == "write" for mode in overlapped.values())
         if before is not None and root is not None and not writer_nearby:
             after = checkout_snapshot(root, ignore=[run_dir])
@@ -5356,7 +5409,8 @@ def plan_warnings(plan: Dict[str, Any]) -> List[str]:
             )
         if worker["mode"] == "write" and not worker["isolate"] and worker["provider"] not in CONFINED_PROVIDERS:
             cli = worker.get("adapter") or (Path(worker["command"]).stem if worker["provider"] == "custom" else worker["provider"])
-            approves = ", approves every tool" if worker["provider"] == "kimi" else ""
+            approves = (", approves every tool, gets the denied commands only in a worktree"
+                        if worker["provider"] == "kimi" else "")
             warnings.append(
                 f"{name}: {cli} is not confined to its cwd{approves} and writes straight into your checkout; "
                 "give it isolate: true so it works in a worktree that checkoutGuard watches"

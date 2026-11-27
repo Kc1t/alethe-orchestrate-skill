@@ -283,6 +283,48 @@ class RunnerTest(Fixtures):
         self.assertEqual(code, 0, err)
         self.assertFalse([item for item in json.loads(out)["warnings"] if "is not confined to its cwd" in item])
 
+    def test_kimi_rules_deny_subagents_commands_and_editors_when_read_only(self):
+        trust = {"deniedCommands": ["sudo"]}
+        writer, reader = self.root / "writer", self.root / "reader"
+        self.assertTrue(orchestrate.write_kimi_rules(writer, trust, False))
+        self.assertTrue(orchestrate.write_kimi_rules(reader, trust, True))
+        pattern = re.compile(r'^pattern = "(.*)"$', re.MULTILINE)
+        write_rules = pattern.findall((writer / orchestrate.KIMI_RULES_PATH).read_text(encoding="utf-8"))
+        read_rules = pattern.findall((reader / orchestrate.KIMI_RULES_PATH).read_text(encoding="utf-8"))
+        self.assertEqual(write_rules[:2], ["Agent", "AgentSwarm"])
+        self.assertIn("Bash(sudo *)", write_rules)
+        self.assertIn("Bash(**/*[;&|] sudo */**)", write_rules)
+        self.assertNotIn("Edit", write_rules)
+        self.assertEqual(read_rules[:4], ["Agent", "AgentSwarm", "Edit", "Write"])
+        self.assertFalse(orchestrate.write_kimi_rules(writer, {}, True))
+        self.assertEqual(pattern.findall((writer / orchestrate.KIMI_RULES_PATH).read_text(encoding="utf-8")), write_rules)
+
+    def test_kimi_denials_are_reported_with_their_command(self):
+        events = [
+            {"role": "assistant", "tool_calls": [{"type": "function", "id": "call_0", "function": {
+                "name": "Bash", "arguments": json.dumps({"command": "sudo -n true"})}}]},
+            {"role": "tool", "tool_call_id": "call_0", "content": 'Tool "Bash" was denied by permission rule.'},
+            {"role": "assistant", "tool_calls": [{"type": "function", "id": "call_1", "function": {
+                "name": "Write", "arguments": json.dumps({"path": "a.txt"})}}]},
+            {"role": "tool", "tool_call_id": "call_1", "content": 'Tool "Write" was denied by permission rule.'},
+            {"role": "tool", "tool_call_id": "call_2", "content": "ok"},
+        ]
+        self.assertEqual(orchestrate.extract_details(events)["permissionDenials"], ["Bash: sudo -n true", "Write"])
+
+    def test_runner_files_stay_out_of_the_worker_diff_and_read_only_check(self):
+        repo = self.make_repo()
+        orchestrate.write_kimi_rules(repo, {}, True)
+        (repo / "worker.txt").write_text("made by the worker\n", encoding="utf-8")
+        hidden = [orchestrate.KIMI_RULES_PATH]
+        worker_dir = self.root / "worker"
+        worker_dir.mkdir()
+        diff_path, error = orchestrate.capture_diff(repo, worker_dir, True, hidden)
+        self.assertIsNone(error)
+        patch = diff_path.read_text(encoding="utf-8")
+        self.assertIn("worker.txt", patch)
+        self.assertNotIn("local.toml", patch)
+        self.assertEqual((worker_dir / "status.txt").read_text(encoding="utf-8"), " A worker.txt\n")
+        self.assertEqual(orchestrate.written_in_worktree(repo, None, hidden), (["worker.txt"], True))
 
     def test_long_or_unknown_notes_are_refused(self):
         worker = self.worker("a", "read-only", ["claude"], "json", self.root)

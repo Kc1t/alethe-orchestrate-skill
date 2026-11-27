@@ -45,7 +45,8 @@ external deadline even when a provider also offers its own timeout.
 ## What the runner turns off
 
 - **Subagents.** Codex workers run with its `multi_agent` features disabled and Claude workers with
-  the `Agent` and `Workflow` tools denied when the installed CLIs advertise those flags. Agy, Kimi and custom
+  the `Agent` and `Workflow` tools denied when the installed CLIs advertise those flags. Isolated
+  Kimi workers get deny rules for `Agent` and `AgentSwarm` (below). Agy, other Kimi and custom
   workers rely on the worker contract. Every worker also runs with `ALETHE_ORCHESTRATE_WORKER=1`,
   and `run` refuses to start inside a worker.
 - **MCP servers.** Codex gets an empty `mcp_servers` table and Claude `--strict-mcp-config`, so
@@ -69,8 +70,8 @@ that the worker's checks may not have run. Agy's JSON result carries no denials,
 One list of shell commands is denied to every worker, each provider in its own rule syntax: Claude
 `--disallowedTools Bash(<cmd>:*)` (and `PowerShell(<cmd>:*)` on Windows), Agy `permissions.deny`
 `command(<cmd>)` in its session settings, and an adapter through its `denyArgs` template. Deny rules
-win over allows. Codex relies on its sandbox instead, and Kimi has no mechanism, so it stays in a
-disposable worktree. The default list depends on the platform: Unix gets `sudo`, `su`, `doas`, `rm`,
+win over allows. An isolated Kimi worker gets them as rules in its worktree (below). Codex relies on
+its sandbox instead. The default list depends on the platform: Unix gets `sudo`, `su`, `doas`, `rm`,
 `dd`, `shred`, `chown`, `shutdown`, `reboot`, `poweroff` and `git push/commit/reset/checkout/clean`;
 Linux adds `pkexec`, `mkfs` and `systemctl`; macOS adds `diskutil` and `launchctl`; Windows adds
 `Remove-Item`, `ri`, `del`, `erase`, `rd`, `rmdir`, `format`, `Format-Volume`, `diskpart`,
@@ -79,9 +80,17 @@ Linux adds `pkexec`, `mkfs` and `systemctl`; macOS adds `diskutil` and `launchct
 command run from a Makefile or a script still runs.
 
 Kimi's prompt mode always runs in Kimi's auto permission mode, which approves every tool, and it
-refuses `--plan`, `--yolo` and `--auto` together with `--prompt`. A Kimi `mode: read-only` worker
-therefore runs in a disposable worktree and is checked with git status afterwards, as below for
-custom CLIs. Prefer Codex, Claude or Agy for read-only work.
+refuses `--plan`, `--yolo` and `--auto` together with `--prompt`. Its one brake is deny rules, which
+Kimi checks before that approval. For an isolated Kimi worker the runner writes them to
+`.kimi-code/local.toml` in the worktree, never in the lead checkout, and sets
+`KIMI_CODE_TRUST_WORKSPACE=true` so Kimi loads them: the subagent tools `Agent` and `AgentSwarm`,
+the editors `Edit` and `Write` for a read-only worker, and each denied command as `Bash(<glob>)`
+rules matching it alone, with arguments and after `;`, `&` or `|`. A worktree that already has a
+`local.toml` keeps it and gets no rules. That file stays out of the worker's diff, `status.txt` and
+read-only check, and a denied call shows up in `permissionDenials`. A Kimi worker without
+`isolate: true` gets no rules. Kimi has no read-only mode, so a `mode: read-only` worker still runs
+in a disposable worktree and is checked with git status afterwards, as below for custom CLIs; its
+shell can still write. Prefer Codex, Claude or Agy for read-only work.
 
 Agy read-only reviewers cannot run shell commands: give them the diff as a file to read. The
 runner keeps slash expansion enabled in plan mode because agy 1.4.9 ignores `--mode plan` without
