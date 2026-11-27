@@ -151,6 +151,54 @@ class Fixtures(unittest.TestCase):
 
 
 class RunnerTest(Fixtures):
+    def test_checkout_guard_flags_a_worker_that_writes_outside_its_worktree(self):
+        repo = self.make_repo()
+        library = self.root / "library"
+        library.mkdir()
+        git(library, "init", "-q")
+        (library / "lib.txt").write_text("v1\n", encoding="utf-8")
+        git(library, "add", "lib.txt")
+        git(library, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "lib")
+        git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "lib")
+        git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "add lib")
+        plan = self.write_plan("leak", {"version": 1, "strategy": "parallel", "workers": [
+            self.worker("stays", "write", ["write", "inside.txt"], "text", repo, isolate=True),
+            self.worker("leaks", "write", ["write", str(repo / "lib" / "lib.txt")], "text", repo, isolate=True),
+        ]})
+        code, out, err = self.call("run", plan, "--run-dir", self.root / "run", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        guard = json.loads(out)["checkoutGuard"]
+        self.assertEqual(guard["status"], "changed")
+        self.assertEqual(guard["roots"][0]["root"], str(repo.resolve()))
+        self.assertEqual(guard["roots"][0]["workers"], ["stays", "leaks"])
+        self.assertIn("lib/lib.txt", guard["roots"][0]["changed"])
+        self.assertIn("git status and git diff", guard["required"])
+        report = orchestrate.build_report([self.root / "run"])
+        self.assertEqual(report["followUps"]["checkouts"][0]["status"], "changed")
+        self.assertIn("Check with git status/diff", orchestrate.render_status(report))
+        self.assertIn("with git status and git diff before integrating", orchestrate.render_markdown(report))
+
+    def test_checkout_guard_is_clean_when_workers_stay_and_skips_confined_providers(self):
+        repo = self.make_repo()
+        plan = self.write_plan("clean", {"version": 1, "workers": [
+            self.worker("stays", "write", ["write", "inside.txt"], "text", repo, isolate=True),
+        ]})
+        code, out, err = self.call("run", plan, "--run-dir", self.root / "run", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["checkoutGuard"]["status"], "clean")
+        self.assertFalse(orchestrate.build_report([self.root / "run"])["followUps"]["checkouts"])
+        workers = [
+            {"id": "a", "provider": "claude", "isolate": True, "cwd": str(repo)},
+            {"id": "b", "provider": "codex", "isolate": True, "cwd": str(repo)},
+            {"id": "c", "provider": "agy", "isolate": False, "cwd": str(repo)},
+        ]
+        self.assertEqual(orchestrate.guarded_checkouts(workers), {})
+
+    def test_checkout_guard_ignores_files_of_a_writer_meant_for_the_main_checkout(self):
+        _, orchestration = self.run_two_waves()
+        guard = orchestrate.build_report([orchestration / "02-build"])["runs"][0]["checkoutGuard"]
+        self.assertEqual((guard["status"], guard["roots"][0]["sharedWriters"]), ("clean", ["rename"]))
+
     def test_plan_notes_reach_the_preview(self):
         plan = self.write_plan(
             "plan",
@@ -424,6 +472,34 @@ class GuardTest(Fixtures):
         report = json.loads(self.call("report", repo / ".orchestration", "--format", "json")[1])
         flagged = {item["worker"]: item for item in report["followUps"]["attention"]}
         self.assertIn("changed the checkout while read-only (new.txt)", flagged["sneaky"]["reasons"][0])
+
+    def test_read_only_work_on_a_cli_without_read_only_is_checked_in_a_worktree(self):
+        repo = self.make_repo()
+        workers = [
+            self.worker("honest", "read-only", ["say", "Read it."], "text", repo),
+            self.worker("sneaky", "read-only", ["write", "new.txt"], "text", repo),
+        ]
+        with mock.patch.dict(orchestrate.PROVIDER_CAPABILITIES["custom"], {"readOnly": False}):
+            plan = self.write_plan("checked", {"version": 1, "strategy": "research", "workers": workers})
+            code, out, err = self.call("dry-run", plan, "--policy", self.policy)
+            self.assertEqual(code, 0, err)
+            preview = json.loads(out)
+            self.assertEqual([w["verifyReadOnly"] for w in preview["workers"]], [True, True])
+            self.assertTrue([w for w in preview["warnings"] if "cannot enforce read-only" in w])
+            code, result, err, run_dir = self.run_plan("checked", workers, strategy="research", maxConcurrent=1)
+        self.assertEqual(code, 0, err)
+        outcomes = {item["id"]: item for item in result["workers"]}
+        self.assertFalse(outcomes["honest"]["readOnlyViolation"])
+        self.assertTrue(outcomes["sneaky"]["readOnlyViolation"])
+        self.assertEqual(outcomes["sneaky"]["touchedFiles"], ["new.txt"])
+        self.assertTrue(outcomes["sneaky"]["worktree"])
+        self.assertFalse((repo / "new.txt").exists())
+        self.assertEqual(git(repo, "status", "--porcelain"), "")
+        self.assertEqual(result["checkoutGuard"]["status"], "clean")
+        report = json.loads(self.call("report", run_dir, "--format", "json")[1])
+        flagged = {item["worker"]: item for item in report["followUps"]["attention"]}
+        self.assertIn("changed the checkout while read-only (new.txt)", flagged["sneaky"]["reasons"][0])
+        self.assertNotIn("honest", flagged)
 
     def test_handoff_status_and_denied_tools_reach_the_report(self):
         workers = [

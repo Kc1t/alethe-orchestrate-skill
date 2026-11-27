@@ -67,10 +67,12 @@ class SecurityTest(unittest.TestCase):
             with self.subTest(trust=trust), self.assertRaises(r.PlanError):
                 r.validate_policy({"trust": trust})
 
-    def test_unsupported_read_only_providers_refused_and_auto_filtered(self):
-        for provider in ("kimi", "custom"):
-            with self.subTest(provider=provider), self.assertRaisesRegex(r.PlanError, "mode: write.*isolate: true"):
-                self.resolve(self.worker(provider))
+    def test_read_only_on_providers_without_it_is_isolated_and_auto_filtered(self):
+        for provider, extra in (("kimi", {}), ("custom", {"command": sys.executable})):
+            with self.subTest(provider=provider):
+                worker = self.resolve(self.worker(provider, **extra))["workers"][0]
+                self.assertEqual((worker["mode"], worker["isolate"], worker["verifyReadOnly"]), ("read-only", True, True))
+        self.assertFalse(self.resolve(self.worker("claude"))["workers"][0]["verifyReadOnly"])
         with mock.patch.object(r, "available_builtin_providers", return_value=["kimi", "codex"]):
             plan = self.resolve(self.worker("auto"), {"providerOrder": ["kimi", "codex"]})
         self.assertEqual(plan["workers"][0]["provider"], "codex")

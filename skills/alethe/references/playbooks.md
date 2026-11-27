@@ -28,7 +28,7 @@ the next plan. The page is one offline file and reads the YAML itself, so it nee
 | `setup` | Written by onboarding: the `date` the user approved the profiles and `notes` on what was found or skipped |
 | `principles` | Saving rules that apply to every plan |
 | `providers` | The CLIs the user approved, in the base order of preference |
-| `models` | Model ids each CLI listed, optionally as `{ id, cost }` with the CLI's cost multiplier |
+| `models` | Model ids each CLI listed, optionally as `{ id, cost, efforts }` with the CLI's cost multiplier and the efforts the model takes (`[]` for none; leave it out when unknown) |
 | `adapters` | A checked custom adapter for each provider without a built-in one |
 | `routes` | Gateways on the model traffic path, such as `router9` |
 | `tiers` | What `cheap`, `standard` and `strong` mean per provider: a model and an effort |
@@ -82,8 +82,15 @@ between checks; new session files are discovered at the next due scan.
 | `modelFlag`, `effortFlag` | The flags that take a model id and an effort, when the CLI has them |
 | `checked` | The help command that confirmed the invocation, and when |
 
-A custom adapter cannot enforce read-only work, so `auto` never sends it a `readOnly` phase. Add
-the tier's model and effort through its flags when building the worker.
+A custom adapter cannot enforce read-only work, so `auto` never sends it a `readOnly` phase. A
+`readOnly` phase that names an adapter runs read-only workers in disposable worktrees, checked
+with git status after the wave; keep `readOnly: true` there rather than switching it to writes. A
+worker whose provider is the adapter id runs as a custom worker built from this entry, with the
+tier's model and effort passed through its flags. An adapter id cannot be a built-in provider.
+
+A phase `provider` is checked: when a plan names its `playbook` and `phase`, `validate` and
+`dry-run` warn about each worker on another provider, unless a rule of that phase switches to it.
+A retry wave such as `build-retry` or `build-2` is checked against `build`.
 
 A route carries a CLI's API traffic; it is not a worker. `routes.router9` records the `port`,
 whether it is `running`, and which CLIs it `carries`: only `claude` and `codex` speak its dialects.

@@ -63,8 +63,8 @@ run.
 
 Kimi's prompt mode always runs in Kimi's auto permission mode, which approves every tool, and it
 refuses `--plan`, `--yolo` and `--auto` together with `--prompt`. A Kimi `mode: read-only` worker
-is therefore refused. Choose Codex, Claude or Agy, or use `mode: write` with `isolate: true`
-for a disposable worktree.
+therefore runs in a disposable worktree and is checked with git status afterwards, as below for
+custom CLIs. Prefer Codex, Claude or Agy for read-only work.
 
 Agy read-only reviewers cannot run shell commands: give them the diff as a file to read. The
 runner keeps slash expansion enabled in plan mode because agy 1.4.9 ignores `--mode plan` without
@@ -99,11 +99,26 @@ Use `provider: "custom"` with:
 - `promptTransport`: `stdin` or `argument`
 - `outputFormat`: `text`, `json`, or `jsonl`
 
-Custom adapters have no verified read-only support: `mode: read-only` is refused. Use a capable
-built-in provider, or `mode: write` with `isolate: true` for a disposable worktree. Enforce
+Custom adapters cannot enforce read-only. A `mode: read-only` custom or Kimi worker runs in a
+disposable worktree (`isolate` is set for it), and after it ends the runner checks with git status
+that nothing changed there: any change sets `readOnlyViolation` and lists `touchedFiles`, and
+`checkoutGuard` covers writes that escaped to the source checkout. The lead still checks both with
+`git status` and `git diff` before using the answer. Prefer a built-in read-only provider when one
+has room. Enforce
 provider-specific restrictions in arguments; custom adapters do not claim resume, token or quota support.
-Onboarding records each checked adapter in the playbooks file under `adapters`; build the worker
-from that entry.
+Onboarding records each checked adapter in the playbooks file under `adapters`. Name that adapter
+as the worker's provider, such as `provider: "copilot"`, and the runner builds the custom worker
+from the entry: `command`, `args`, `promptTransport` and `outputFormat` come from it and may not be
+set on the worker, and the tier's model and effort go through `modelFlag` and `effortFlag`, after
+`args`, or just before a last flag that takes an argument prompt, such as Copilot's `-p`. A model
+without its flag is refused. An effort without its flag, or one the model's `efforts` list in
+`models` leaves out, becomes a decision in `dry-run` that `run` refuses until the user chooses
+(see Effort decisions in SKILL.md). Use `provider: "custom"` only for a CLI with no entry.
+
+Custom adapters, Kimi and Agy are not confined to their cwd, so they can write outside their
+worktree. When they run with `isolate: true`, `run` snapshots each source checkout and its
+submodules before and after the wave and reports the difference as `checkoutGuard`; the lead
+still checks with `git status` and `git diff`.
 
 Give a custom CLI the narrowest tool permission that still lets it write, such as Kiro's
 `--trust-tools=fs_read,fs_write` or Copilot's `--allow-tool write`. Known unsafe flags, including

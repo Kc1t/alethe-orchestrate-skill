@@ -3,6 +3,41 @@
 The version is the integer in `skills/alethe/SKILL.md` under `metadata.version`.
 Alethe installs and updates the skill by that number.
 
+## Unreleased
+
+Added:
+
+- A worker can name an adapter recorded under `adapters` in the playbooks file, such as
+  `provider: "copilot"`, instead of `custom`. The runner builds the custom worker from that entry
+  and passes the tier's model and effort through the adapter's `modelFlag` and `effortFlag`, so
+  tiers set for that CLI now apply. Hand-set `command`, `args`, `promptTransport` or
+  `outputFormat` on such a worker, or a model or effort without its flag, is refused. `scaffold
+  --provider` accepts adapter ids.
+- `validate` and `dry-run` warn when a worker leaves the provider its playbook phase names, unless a
+  rule of that phase switches to it. Retry waves such as `build-retry` are checked against `build`.
+
+- An effort the provider or model cannot take (an adapter without `effortFlag`, Kimi, or a model
+  whose `models` entry lists other `efforts`) is reported under `decisions` in `validate` and
+  `dry-run`, with the efforts, models and providers that can take it and a default; `run` refuses
+  the plan until the lead asks the user, who has 2 minutes before the default applies. Plan
+  `effort: null` drops the tier effort.
+- `run` compares each source checkout and its submodules before and after a wave when isolated
+  workers run on providers that cannot be confined to their worktree (all but Codex and Claude),
+  and reports `checkoutGuard`; `report` lists changed checkouts to check with git status and diff.
+  Files of non-isolated writers in the same checkout are not counted.
+
+Changed:
+
+- A `mode: read-only` worker on Kimi or a custom CLI is no longer refused: it runs in a disposable
+  worktree, and after it ends the runner checks with git status that it wrote nothing, setting
+  `readOnlyViolation` and `touchedFiles` when it did. `dry-run` shows `verifyReadOnly` and warns,
+  research waves accept these workers, and the lead must check the worktree and `checkoutGuard`
+  with git status and git diff before using the answer.
+- Playbook `models` entries may carry `efforts`, validated as a list of effort names.
+- Playbook `adapters` entries are validated: `command` is required, `args` is a list of strings,
+  `promptTransport` and `outputFormat` use the custom-worker values, flags start with `-`, and an
+  adapter id cannot be a built-in provider.
+
 ## 24 (2026-11-04)
 
 Fixed:

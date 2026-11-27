@@ -259,6 +259,27 @@ Record each change in one line before the next wave, so the report can explain i
 A freeform wave is an ordinary plan: leave `playbook` out and name the `phase` after what the wave
 does. Stop a wave that is no longer useful with `stop`; workers that already ran keep their results.
 
+## Effort decisions
+
+`dry-run` lists `decisions` when a worker's effort is one its provider or model cannot take: an
+adapter without `effortFlag`, Kimi, or a model whose `models` entry lists other `efforts`. `run`
+refuses that plan. Never drop or change the effort silently. For each decision:
+
+1. Ask the user in a short message, not a blocking question tool, which cannot time out: change the
+   provider, the effort or the model? Offer only kinds with options in `decisions`, and name the
+   default you will apply after 2 minutes (`defaultLabel`).
+2. Start a 120-second timer that wakes you, then end your turn; in Claude Code, `sleep 120` in the
+   shell tool's background mode. Stop it when the user answers.
+3. Once the user picks a kind, check what is really possible for it: the efforts the CLI's help or
+   the model's `models` entry accept, the models its model list shows, or the providers in
+   `options.provider` (an unverified one has no `models` entry, so check its CLI). Send the user
+   that list with your recommendation, and start the same 120-second timer.
+4. If a timer fires first, apply `default` at the first question, your recommendation at the
+   second, and tell the user in one line what you changed.
+5. Edit the plan (`effort: null` runs without an effort flag and drops the tier's), run `dry-run`
+   again and record it with `note "<worker>: effort <old> to <new>: <why>" --kind switch`. Save a
+   lasting fix in the playbooks copy, such as `efforts` under `models`, only when the user agrees.
+
 ## Orchestrate
 
 1. Delegate when the overhead pays; runner strategies `economy` and `rescue` allow one worker.
@@ -273,7 +294,8 @@ does. Stop a wave that is no longer useful with `stop`; workers that already ran
    writer may use the main checkout when existing user changes are preserved.
 5. Create a version-1 plan JSON outside the repository. `scripts/orchestrate.py scaffold
    <strategy> --workers N` prints a valid skeleton to fill in. Use `strategy`, and use
-   `provider: auto` only when saved provider switching preferences may decide the provider. Set
+   `provider: auto` only when saved provider switching preferences may decide the provider. Use the
+   phase's provider; for a CLI under `adapters`, name its id, not `custom`. Set
    the plan's `budget` when one wave needs hard limits, and run `budget` when a limit covers every
    wave of the orchestration.
    Give the plan a `title`, the `playbook` and `phase` it runs, and a one-line `why`; give each
@@ -308,7 +330,16 @@ does. Stop a wave that is no longer useful with `stop`; workers that already ran
    `cmd.exe` only under the argument restrictions in [references/providers.md](references/providers.md).
 8. Read `state.json`, each `outcome.json` (its `workerStatus`, `failureKind` and
    `readOnlyViolation` first), the concise `result.md`, and writer `diff.patch` files. Do not load
-   raw logs unless diagnosing a failure.
+   raw logs unless diagnosing a failure. When a wave ran isolated workers on providers that cannot
+   be confined to their worktree (all but Codex and Claude), `checkoutGuard` compares each source
+   checkout and its submodules before and after the wave. Whatever its status, run `git status` and
+   `git diff` yourself in every listed root, and inside each changed submodule, before reviewing or
+   integrating worker diffs. Show the user any change and ask before keeping, moving or discarding
+   it; never revert on your own. `unverified` means the comparison failed: check by hand the same way.
+   A read-only worker on a CLI without read-only (`verifyReadOnly` in `dry-run`) must not have
+   written anything: run `git status` and `git diff` in its worktree and check `checkoutGuard`
+   before using its answer. If it wrote anything, never integrate those writes; tell the user what
+   it touched, `mark` the result `partial` or `discarded`, and remove the worktree once handled.
 9. Integrate reviewed changes, run validation in the combined checkout, `mark` each worker's result
    `used`, `partial` or `discarded`, then remove only temporary data and worktrees whose useful
    changes were handled. `mark <worker> used` finds the worker in the current orchestration.
@@ -337,8 +368,9 @@ briefs, follow [references/briefs.md](references/briefs.md).
 
 Do not put secrets in plans, tasks, arguments, or logs. Do not use bypass flags unless the user
 explicitly requested that loss of isolation; custom workers require `allowUnsafe: true` for known
-unsafe flags and `trust.allowUnsafe: true` in the saved user policy. Read-only Kimi/custom
-workers are refused; use Codex, Claude or Agy, or `mode: write` with `isolate: true`. Worker `cwd`
+unsafe flags and `trust.allowUnsafe: true` in the saved user policy. Kimi and custom CLIs
+cannot enforce read-only, so their `mode: read-only` workers run in a disposable worktree and the
+runner checks with git status that they wrote nothing (`readOnlyViolation`, `touchedFiles`). Worker `cwd`
 must stay in the invoking checkout (or directory outside git), unless the user allows
 `trust.cwdRoots`; task files stay inside the plan directory or orchestration folder.
 The lead never writes `trust` itself; only the user does, or the lead after the user explicitly

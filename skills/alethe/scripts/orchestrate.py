@@ -357,6 +357,13 @@ PLAYBOOK_PHASE_ENUMS = {
     "who": ("lead", "worker"), "tier": MODEL_TIERS,
     "runner": tuple(name for name in STRATEGIES if name != "auto"), "then": ("next", "recheck", "done"),
 }
+ADAPTER_ENUMS = {"promptTransport": ("stdin", "argument"), "outputFormat": ("text", "json", "jsonl")}
+ADAPTER_WORKER_FIELDS = ("command", "args", "promptTransport", "outputFormat")
+EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+NO_EFFORT_PROVIDERS = ("kimi",)
+CONFINED_PROVIDERS = ("codex", "claude")
+EFFORT_DECISION_SECONDS = 120
+CHECKOUT_GUARD_PATH_LIMIT = 50
 PLAYBOOK_QUOTA_FIELDS = {
     "criticalThreshold", "stopAt", "whenLow", "onBothCritical", "whenSpare", "spareWithinHours", "spareMinLeft",
     "planEnds",
@@ -736,6 +743,36 @@ def playbook_structure_errors(data: Any) -> List[str]:
     for field in ("setup", "models", "adapters", "routes", "routing"):
         if field in data:
             mapping(data[field], data, field, field)
+    models = data.get("models")
+    for provider, entries in (models.items() if isinstance(models, dict) else ()):
+        if not isinstance(entries, list):
+            problem(models, provider, f"models.{provider}", "must be a list of model ids or { id, cost, efforts }")
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict) or "efforts" not in entry:
+                continue
+            efforts = entry["efforts"]
+            if not isinstance(efforts, list) or any(not isinstance(item, str) or not SAFE_NAME_PATTERN.fullmatch(item) for item in efforts):
+                problem(entry, "efforts", f"models.{provider}.{entry.get('id')}.efforts",
+                        "must list the effort names the model takes; [] means it takes none")
+    adapters = data.get("adapters")
+    for adapter_id, adapter in (adapters.items() if isinstance(adapters, dict) else ()):
+        where = f"adapters.{adapter_id}"
+        if adapter_id in PROVIDER_CAPABILITIES or adapter_id in PROVIDER_ALIASES or adapter_id == "auto":
+            problem(adapters, adapter_id, where, "names a built-in provider; adapters are for other CLIs")
+        if not mapping(adapter, adapters, adapter_id, where):
+            continue
+        if not isinstance(adapter.get("command"), str) or not adapter["command"].strip():
+            problem(adapter, "command", f"{where}.command", "must be a non-empty string")
+        args = adapter.get("args", [])
+        if not isinstance(args, list) or any(not isinstance(arg, str) for arg in args):
+            problem(adapter, "args", f"{where}.args", "must be a list of strings")
+        for field, choices in ADAPTER_ENUMS.items():
+            if field in adapter and adapter[field] not in choices:
+                problem(adapter, field, f"{where}.{field}", f"must be one of {', '.join(choices)}")
+        for field in ("modelFlag", "effortFlag"):
+            if field in adapter and (not isinstance(adapter[field], str) or not adapter[field].startswith("-")):
+                problem(adapter, field, f"{where}.{field}", "must be a flag such as --model")
     if "quota" in data:
         quota(data["quota"], data, "quota", "quota")
     if "budget" in data and mapping(data["budget"], data, "budget", "budget", ("warnAt", "whenLow")):
@@ -1803,12 +1840,14 @@ def resolve_model_tier(
     worker: Dict[str, Any], policy: Dict[str, Any], settings: Dict[str, Any]
 ) -> Dict[str, Any]:
     tier = worker["tier"]
-    provider = worker["provider"]
+    provider = worker.get("adapter") or worker["provider"]
     spec = {
         **settings["tiers"].get(tier, {}).get(provider, {}),
         **policy["modelTiers"].get(tier, {}).get(provider, {}),
         **{key: worker[key] for key in ("model", "effort") if worker[key]},
     }
+    if worker.get("effortCleared"):
+        spec.pop("effort", None)
     parts = ", ".join(f"{key} {value}" for key, value in spec.items())
     note = f"tier {tier} on {provider}: {parts}" if parts else f"tier {tier}: no model configured for {provider}"
     return {**worker, "model": spec.get("model"), "effort": spec.get("effort"), "modelNote": note}
@@ -2004,12 +2043,24 @@ def optional_note(value: Any, label: str, limit: int) -> Optional[str]:
     return text
 
 
-def normalized_provider(value: Any) -> str:
+def normalized_provider(value: Any, adapters: Sequence[str] = ()) -> str:
     provider = require_string(value, "worker.provider").lower()
     provider = PROVIDER_ALIASES.get(provider, provider)
-    if provider != "auto" and provider not in PROVIDER_CAPABILITIES:
-        raise PlanError(f"unsupported provider {provider}; use provider custom for another CLI")
+    if provider != "auto" and provider not in PROVIDER_CAPABILITIES and provider not in adapters:
+        raise PlanError(f"unsupported provider {provider}; use provider custom for another CLI, "
+                        "or name a CLI recorded under adapters in the playbooks file")
     return provider
+
+
+def adapter_worker(item: Dict[str, Any], adapter_id: str, adapter: Dict[str, Any], worker_id: str) -> Dict[str, Any]:
+    given = [field for field in ADAPTER_WORKER_FIELDS if field in item]
+    if given:
+        raise PlanError(f"worker {worker_id} takes {', '.join(given)} from adapters.{adapter_id}; "
+                        "drop them, or use provider custom to set them by hand")
+    return {
+        **{field: adapter[field] for field in ADAPTER_WORKER_FIELDS if field in adapter},
+        "allowUnsafe": item.get("allowUnsafe", False),
+    }
 
 
 def validate_relative_path(value: Any, label: str) -> str:
@@ -2042,6 +2093,135 @@ def load_task(worker: Dict[str, Any], plan_dir: Path, orchestration: Optional[Pa
         if not task:
             raise PlanError(f"task file {path} is empty")
     return f"{task.rstrip()}\n\n{WORKER_CONTRACT}\n"
+
+
+def phase_providers(settings: Dict[str, Any], playbook: Optional[str], phase: Optional[str]) -> Optional[Dict[str, Any]]:
+    book = (settings.get("playbooks") or {}).get(playbook) if playbook and phase else None
+    if not isinstance(book, dict):
+        return None
+    phases = {step.get("id"): step for step in book.get("phases", []) if isinstance(step, dict)}
+    matches = [key for key in phases if isinstance(key, str) and (phase == key or phase.startswith(key + "-"))]
+    if not matches:
+        return None
+    step = phases[max(matches, key=len)]
+    provider = step.get("provider")
+    if step.get("who") == "lead" or provider in (None, "auto"):
+        return None
+    allowed = [provider]
+    for rule in step.get("rules", []):
+        use = rule.get("use") if isinstance(rule, dict) else None
+        switched = use.get("provider") if isinstance(use, dict) else None
+        if switched and switched not in allowed:
+            allowed.append(switched)
+    return {"phase": f"{playbook}/{step['id']}", "providers": allowed}
+
+
+def worker_provider_label(worker: Dict[str, Any], adapters: Dict[str, Any]) -> str:
+    if worker.get("adapter"):
+        return worker["adapter"]
+    if worker["provider"] != "custom":
+        return worker["provider"]
+    name = Path(worker["command"]).name
+    for adapter_id, adapter in adapters.items():
+        if isinstance(adapter, dict) and isinstance(adapter.get("command"), str) and Path(adapter["command"]).name == name:
+            return adapter_id
+    return Path(worker["command"]).stem
+
+
+def phase_provider_warnings(
+    check: Optional[Dict[str, Any]], workers: Sequence[Dict[str, Any]], adapters: Dict[str, Any]
+) -> List[str]:
+    if not check:
+        return []
+    warnings = []
+    for worker in workers:
+        label = worker_provider_label(worker, adapters)
+        if label in check["providers"]:
+            continue
+        warnings.append(
+            f"{worker['id']} runs on {label}, but phase {check['phase']} names {listed(check['providers'])}; "
+            "use that provider, or say in the worker's why what made you switch"
+        )
+    return warnings
+
+
+def model_efforts(settings: Dict[str, Any], provider: str, model: Optional[str]) -> Optional[List[str]]:
+    for entry in (settings.get("models") or {}).get(provider) or []:
+        if isinstance(entry, dict) and entry.get("id") == model and isinstance(entry.get("efforts"), list):
+            return list(entry["efforts"])
+    return None
+
+
+def provider_efforts(
+    settings: Dict[str, Any], provider: str, model: Optional[str]
+) -> Tuple[Optional[List[str]], str]:
+    adapter = (settings.get("adapters") or {}).get(provider)
+    if isinstance(adapter, dict) and not adapter.get("effortFlag"):
+        return [], f"adapters.{provider} has no effortFlag"
+    if provider in NO_EFFORT_PROVIDERS:
+        return [], f"{provider} takes no effort"
+    efforts = model_efforts(settings, provider, model)
+    if efforts is None:
+        return None, ""
+    shown = model or "its default model"
+    return efforts, f"{provider} {shown} takes " + (listed(efforts) if efforts else "no effort")
+
+
+def closest_effort(effort: str, choices: Sequence[str]) -> Optional[str]:
+    if not choices:
+        return None
+    ranks = {name: index for index, name in enumerate(EFFORT_ORDER)}
+    wanted = ranks.get(effort, ranks["medium"])
+    return min(choices, key=lambda name: (abs(ranks.get(name, wanted) - wanted), -ranks.get(name, wanted)))
+
+
+def effort_decision(worker: Dict[str, Any], settings: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    effort = worker["effort"]
+    if not effort:
+        return None
+    key = worker.get("adapter") or worker["provider"]
+    supported, reason = provider_efforts(settings, key, worker["model"])
+    if supported is None or effort in supported:
+        return None
+    models = [
+        entry["id"] for entry in (settings.get("models") or {}).get(key) or []
+        if isinstance(entry, dict) and entry.get("id") != worker["model"]
+        and effort in (provider_efforts(settings, key, entry.get("id"))[0] or [])
+    ]
+    providers = []
+    for other in settings.get("providers", []):
+        if other == key:
+            continue
+        if worker["mode"] == "read-only" and other in (settings.get("adapters") or {}):
+            continue
+        spec = settings["tiers"].get(worker["tier"], {}).get(other, {})
+        efforts, _ = provider_efforts(settings, other, spec.get("model"))
+        if efforts is None or effort in efforts:
+            providers.append({"provider": other, "model": spec.get("model"), "verified": efforts is not None})
+    default_effort = closest_effort(effort, supported)
+    return {
+        "worker": worker["id"],
+        "kind": "effort",
+        "provider": key,
+        "model": worker["model"],
+        "effort": effort,
+        "reason": reason,
+        "options": {"effort": supported, "model": models, "provider": providers},
+        "default": {"effort": default_effort},
+        "defaultLabel": (f"run {worker['id']} at effort {default_effort}" if default_effort
+                         else f"run {worker['id']} with no effort flag (plan effort: null)"),
+        "askSeconds": EFFORT_DECISION_SECONDS,
+    }
+
+
+def decision_refusal(plan: Dict[str, Any]) -> Optional[str]:
+    decisions = plan.get("decisions") or []
+    if not decisions:
+        return None
+    parts = [f"{item['worker']}: effort {item['effort']} is not available ({item['reason']})" for item in decisions]
+    return ("; ".join(parts) + ". Ask the user to change the provider, effort or model (dry-run lists the options "
+            f"under decisions); after {EFFORT_DECISION_SECONDS} seconds without an answer apply each default, "
+            "then edit the plan")
 
 
 def validate_plan(
@@ -2080,6 +2260,8 @@ def validate_plan(
     why = optional_note(raw.get("why"), "plan.why", NOTE_LIMITS["why"])
     playbook = optional_name(raw.get("playbook"), "plan.playbook")
     phase = optional_name(raw.get("phase"), "plan.phase")
+    adapters = settings.get("adapters") or {}
+    phase_check = phase_providers(settings, playbook, phase)
     if strategy_override is None and "strategy" in raw and "preset" in raw:
         raise PlanError("use strategy, not strategy and legacy preset together")
     strategy_value = strategy_override or raw.get(
@@ -2141,13 +2323,15 @@ def validate_plan(
         if worker_id in seen:
             raise PlanError(f"duplicate worker id {worker_id}")
         seen.add(worker_id)
-        requested_provider = normalized_provider(item.get("provider"))
+        requested_provider = normalized_provider(item.get("provider"), tuple(adapters))
+        adapter_id = None
+        if requested_provider in adapters:
+            adapter_id, requested_provider = requested_provider, "custom"
         mode = item.get("mode", "read-only")
         if mode not in ("read-only", "write"):
             raise PlanError(f"worker {worker_id} mode must be read-only or write")
-        if mode == "read-only" and requested_provider != "auto" and not PROVIDER_CAPABILITIES[requested_provider]["readOnly"]:
-            raise PlanError(f"worker {worker_id}: {requested_provider} cannot enforce read-only; choose codex, claude or agy, "
-                            "or use mode: write with isolate: true in a disposable worktree")
+        verify_read_only = (mode == "read-only" and requested_provider != "auto"
+                            and not PROVIDER_CAPABILITIES[requested_provider]["readOnly"])
         cwd = Path(require_string(item.get("cwd"), f"worker {worker_id}.cwd")).expanduser()
         if not cwd.is_absolute():
             cwd = (plan_path.parent / cwd).resolve()
@@ -2163,7 +2347,9 @@ def validate_plan(
         isolate = item.get("isolate", False)
         if not isinstance(isolate, bool):
             raise PlanError(f"worker {worker_id} isolate must be a boolean")
-        if isolate and mode != "write":
+        if verify_read_only:
+            isolate = True
+        elif isolate and mode != "write":
             raise PlanError(f"worker {worker_id} only needs isolate in write mode")
         seed_paths = item.get("seedPaths", [])
         if not isinstance(seed_paths, list):
@@ -2175,6 +2361,7 @@ def validate_plan(
             raise PlanError(f"worker {worker_id} seedPaths requires isolate")
         model = optional_name(item.get("model"), f"worker {worker_id}.model")
         effort = optional_name(item.get("effort"), f"worker {worker_id}.effort")
+        effort_cleared = "effort" in item and item["effort"] is None
         tier = item.get("tier", "standard")
         if tier not in MODEL_TIERS:
             raise PlanError(f"worker {worker_id} tier must be one of {', '.join(MODEL_TIERS)}")
@@ -2203,17 +2390,24 @@ def validate_plan(
             "cwd": str(cwd),
             "timeoutSeconds": timeout,
             "isolate": isolate,
+            "verifyReadOnly": verify_read_only,
             "seedPaths": seed_paths,
             "model": model,
             "effort": effort,
             "tier": tier,
+            "effortCleared": effort_cleared,
             "resume": resume,
             "mcp": mcp,
             "idleTimeoutSeconds": idle_timeout,
             "task": task,
             "trust": copy.deepcopy(policy["trust"]),
         }
-        if requested_provider == "custom":
+        if adapter_id:
+            adapter = adapters[adapter_id]
+            normalized.update(validate_custom(adapter_worker(item, adapter_id, adapter, worker_id), worker_id, policy["trust"]))
+            normalized.update({"adapter": adapter_id, "modelFlag": adapter.get("modelFlag"),
+                               "effortFlag": adapter.get("effortFlag")})
+        elif requested_provider == "custom":
             normalized.update(validate_custom(item, worker_id, policy["trust"]))
         chosen_provider = choose_provider(requested_provider, normalized, policy)
         normalized["provider"] = chosen_provider
@@ -2253,6 +2447,11 @@ def validate_plan(
         if "tier" not in workers[0] and not worker["model"] and not worker["effort"]:
             normalized_workers = [{**worker, "tier": "cheap"}]
     normalized_workers = [resolve_model_tier(worker, policy, settings) for worker in normalized_workers]
+    for worker in normalized_workers:
+        if worker.get("adapter") and worker["model"] and not worker["modelFlag"]:
+            raise PlanError(f"worker {worker['id']} sets model {worker['model']}, but adapters.{worker['adapter']} "
+                            "has no modelFlag; add it to the adapter or drop the model from the worker and its tier")
+    decisions = [item for item in (effort_decision(worker, settings) for worker in normalized_workers) if item]
 
     return {
         "version": PLAN_VERSION,
@@ -2260,6 +2459,8 @@ def validate_plan(
         "why": why,
         "playbook": playbook,
         "phase": phase,
+        "phaseWarnings": phase_provider_warnings(phase_check, normalized_workers, adapters),
+        "decisions": decisions,
         "strategy": strategy,
         "requestedStrategy": requested_strategy,
         "maxConcurrent": max_concurrent,
@@ -2730,6 +2931,16 @@ def build_invocation(
         for marker, replacement in replacements.items():
             value = value.replace(marker, replacement)
         custom_args.append(value)
+    pinned = [
+        part
+        for field, flag in (("model", "modelFlag"), ("effort", "effortFlag"))
+        if worker.get("adapter") and worker.get(field) and worker.get(flag)
+        for part in (worker[flag], worker[field])
+    ]
+    at = len(custom_args)
+    if pinned and worker["promptTransport"] == "argument" and custom_args and custom_args[-1].startswith("-"):
+        at -= 1
+    custom_args[at:at] = pinned
     check_custom_safety(custom_args, worker.get("allowUnsafe", False), worker.get("trust", {}), worker.get("id", "?"))
     stdin_prompt = worker["promptTransport"] == "stdin"
     if not stdin_prompt:
@@ -3297,6 +3508,26 @@ def capture_diff(cwd: Path, worker_dir: Path, isolated: bool) -> Tuple[Optional[
     return diff_path, None
 
 
+def written_in_worktree(cwd: Path, diff_error: Optional[str]) -> Tuple[Optional[List[str]], Optional[bool]]:
+    if diff_error:
+        return None, None
+    try:
+        status = run_git(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=no"])
+    except PlanError:
+        return None, None
+    tokens = status.decode("utf-8", errors="surrogateescape").split("\0")
+    paths, index = [], 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if len(token) < 4:
+            continue
+        if "R" in token[:2] or "C" in token[:2]:
+            index += 1
+        paths.append(token[3:])
+    return sorted(paths)[:MAX_LISTED_PATHS], bool(paths)
+
+
 def checkout_root(cwd: Path) -> Optional[Path]:
     try:
         return Path(run_git(cwd, ["rev-parse", "--show-toplevel"], timeout=30).decode().strip()).resolve()
@@ -3341,6 +3572,73 @@ def checkout_snapshot(root: Path, ignore: Sequence[Path] = ()) -> Optional[Dict[
         if len(entries) > SNAPSHOT_LIMIT:
             return None
     return entries
+
+
+def guard_snapshot(root: Path, ignore: Sequence[Path] = ()) -> Optional[Dict[str, str]]:
+    entries = checkout_snapshot(root, ignore)
+    if entries is None:
+        return None
+    try:
+        listing = run_git(root, ["submodule", "status", "--recursive"], timeout=120)
+    except PlanError:
+        return None
+    for line in listing.decode("utf-8", errors="surrogateescape").splitlines():
+        match = re.match(r"^[ +U][0-9a-f]+ (.+?)(?: \([^()]*\))?$", line)
+        if not match:
+            continue
+        inner = checkout_snapshot(root / match.group(1), ignore)
+        if inner is None:
+            return None
+        entries.update({f"{match.group(1)}/{path}": value for path, value in inner.items()})
+    return entries
+
+
+def guarded_checkouts(workers: Sequence[Dict[str, Any]]) -> Dict[str, List[str]]:
+    roots: Dict[str, List[str]] = {}
+    for worker in workers:
+        if not worker["isolate"] or worker["provider"] in CONFINED_PROVIDERS:
+            continue
+        root = checkout_root(Path(worker["cwd"]))
+        if root is not None:
+            roots.setdefault(str(root), []).append(worker["id"])
+    return roots
+
+
+def checkout_guard(
+    roots: Dict[str, List[str]],
+    before: Dict[str, Optional[Dict[str, str]]],
+    ignore: Sequence[Path],
+    workers: Sequence[Dict[str, Any]] = (),
+    outcomes: Sequence[Dict[str, Any]] = (),
+) -> Optional[Dict[str, Any]]:
+    if not roots:
+        return None
+    touched = {outcome["id"]: outcome.get("touchedFiles") for outcome in outcomes}
+    entries = []
+    for root, guarded in roots.items():
+        shared = [worker["id"] for worker in workers if worker["mode"] == "write" and not worker["isolate"]
+                  and str(checkout_root(Path(worker["cwd"])) or "") == root]
+        explained = {path for worker_id in shared for path in touched.get(worker_id) or []}
+        after = guard_snapshot(Path(root), ignore)
+        start = before.get(root)
+        if start is None or after is None:
+            entries.append({"root": root, "workers": guarded, "sharedWriters": shared, "status": "unverified",
+                            "changed": [], "changedCount": None})
+            continue
+        changed = [path for path in changed_paths(start, after) if path not in explained]
+        entries.append({"root": root, "workers": guarded, "sharedWriters": shared,
+                        "status": "changed" if changed else "clean",
+                        "changed": changed[:CHECKOUT_GUARD_PATH_LIMIT], "changedCount": len(changed)})
+    statuses = {entry["status"] for entry in entries}
+    status = "changed" if "changed" in statuses else "unverified" if "unverified" in statuses else "clean"
+    return {
+        "status": status,
+        "why": "these workers ran isolated on providers that cannot be confined to their worktree",
+        "roots": entries,
+        "required": ("Run git status and git diff in every root listed here, and inside changed submodules, before "
+                     "reviewing or integrating worker diffs. A change can be the user's own work or a worker that "
+                     "left its worktree: show it to the user and ask before keeping, moving or discarding it."),
+    }
 
 
 def changed_paths(before: Dict[str, str], after: Dict[str, str]) -> List[str]:
@@ -3778,10 +4076,13 @@ def run_worker(
         kind, reset_hint = classify_failure(status, error, stderr_path, result_text, ended == "stalled")
         if ended == "stopped":
             status, error, kind, reset_hint = "stopped", "stopped on request", "stopped", None
+        verify = worker.get("verifyReadOnly", False)
         diff_path, diff_error = (
-            capture_diff(cwd, worker_dir, worker["isolate"]) if worker["mode"] == "write" else (None, None)
+            capture_diff(cwd, worker_dir, worker["isolate"]) if worker["mode"] == "write" or verify else (None, None)
         )
         touched = dirty_before = violation = None
+        if verify:
+            touched, violation = written_in_worktree(cwd, diff_error)
         writer_nearby = any(mode == "write" for mode in overlapped.values())
         if before is not None and root is not None and not writer_nearby:
             after = checkout_snapshot(root, ignore=[run_dir])
@@ -4893,7 +5194,13 @@ def dirty_checkout(cwd: str) -> bool:
 
 def plan_warnings(plan: Dict[str, Any]) -> List[str]:
     workers = plan["workers"]
-    warnings: List[str] = []
+    warnings: List[str] = list(plan.get("phaseWarnings", []))
+    for item in plan.get("decisions", []):
+        warnings.append(
+            f"{item['worker']}: effort {item['effort']} is not available ({item['reason']}); run refuses this plan "
+            f"until the user picks a provider, effort or model from decisions, or {item['askSeconds']} seconds pass "
+            f"and you {item['defaultLabel']}"
+        )
     blind = []
     for worker in workers:
         label = Path(worker["command"]).stem if worker["provider"] == "custom" else worker["provider"]
@@ -4914,6 +5221,12 @@ def plan_warnings(plan: Dict[str, Any]) -> List[str]:
         )
     for worker in workers:
         name = worker["id"]
+        if worker.get("verifyReadOnly"):
+            warnings.append(
+                f"{name}: {worker.get('adapter') or worker['provider']} cannot enforce read-only, so it runs in a disposable "
+                "worktree and the runner checks with git status that it wrote nothing; check its worktree and "
+                "checkoutGuard with git status and git diff yourself before using its answer"
+            )
         if worker["provider"] == "agy" and worker["idleTimeoutSeconds"] is not None:
             warnings.append(f"{name}: agy only emits JSON at completion; idleTimeoutSeconds is ignored")
         custom_args = worker.get("args", []) if worker["provider"] == "custom" else []
@@ -4988,6 +5301,9 @@ def detach_run(
     orchestration = run_dir.parent if run_dir and (run_dir.parent / ORCHESTRATION_FILE).is_file() else None
     plan = validate_plan(read_json(plan_path), plan_path.resolve(), load_policy(policy_path), strategy,
                          policy_path, orchestration)
+    refusal = decision_refusal(plan)
+    if refusal:
+        raise PlanError(refusal)
     if not allow_low_quota:
         refuse_low_quota(plan["workers"], policy_path)
     target = (run_dir or default_run_dir()).expanduser().resolve()
@@ -5057,6 +5373,9 @@ def run_batch(
     orchestration = requested_run_dir.parent if requested_run_dir and (requested_run_dir.parent / ORCHESTRATION_FILE).is_file() else None
     plan = validate_plan(read_json(plan_path), plan_path.resolve(), load_policy(policy_path),
                          strategy_override, policy_path, orchestration)
+    refusal = decision_refusal(plan)
+    if refusal:
+        raise PlanError(refusal)
     if not (allow_low_quota or background):
         refuse_low_quota(plan["workers"], policy_path)
     started = dt.datetime.now(dt.timezone.utc)
@@ -5124,6 +5443,8 @@ def run_batch(
             "workers": initial_workers,
         },
     )
+    guard_roots = guarded_checkouts(plan["workers"])
+    guard_before = {root: guard_snapshot(Path(root), [run_dir]) for root in guard_roots}
     help_cache: Dict[str, str] = {}
     help_lock = threading.Lock()
     registry = ProcessRegistry()
@@ -5175,7 +5496,8 @@ def run_batch(
     except (OSError, PlanError):
         pass
     budget_usage = tracker.usage()
-    state.finish(status, {"budgetUsage": budget_usage})
+    guard = checkout_guard(guard_roots, guard_before, [run_dir], plan["workers"], outcomes)
+    state.finish(status, {"budgetUsage": budget_usage, "checkoutGuard": guard})
     print(
         json.dumps(
             {
@@ -5183,6 +5505,7 @@ def run_batch(
                 "runDir": str(run_dir),
                 "budget": plan["budget"],
                 "budgetUsage": budget_usage,
+                "checkoutGuard": guard,
                 "workers": outcomes,
             },
             ensure_ascii=False,
@@ -5221,6 +5544,7 @@ def plan_payload(
                 "requestedProvider": worker["requestedProvider"],
                 "provider": worker["provider"],
                 "command": Path(worker["command"]).stem if worker["provider"] == "custom" else None,
+                "adapter": worker.get("adapter"),
                 "switched": worker["provider"] != worker["requestedProvider"],
                 "routingNote": worker["routingNote"],
                 "tier": worker["tier"],
@@ -5228,6 +5552,7 @@ def plan_payload(
                 "effort": worker["effort"] or flag_value(custom_args, "--effort"),
                 "modelNote": worker["modelNote"],
                 "mode": worker["mode"],
+                "verifyReadOnly": worker.get("verifyReadOnly", False),
                 "isolate": worker["isolate"],
                 "seedPaths": worker["seedPaths"],
                 "timeoutSeconds": worker["timeoutSeconds"],
@@ -5274,6 +5599,7 @@ def plan_payload(
         ),
         "listPriceEstimate": {"label": advisory["label"], "asOf": advisory["asOf"]},
         "quotaForecast": advisory["quotaForecast"],
+        "decisions": plan.get("decisions", []),
         "warnings": plan_warnings(plan) + advisory["warnings"],
     }
 
@@ -5484,6 +5810,7 @@ def collect_run(run_dir: Path) -> Dict[str, Any]:
         "wallSeconds": wall,
         "budget": state.get("budget") if isinstance(state.get("budget"), dict) else {},
         "budgetUsage": usage,
+        "checkoutGuard": state.get("checkoutGuard") if isinstance(state.get("checkoutGuard"), dict) else None,
         "workers": workers,
     }
 
@@ -5640,6 +5967,12 @@ def build_report(run_dirs: Sequence[Path], folder: Optional[Path] = None) -> Dic
         "byProvider": by_provider,
         "runs": runs,
         "followUps": {
+            "checkouts": [
+                {"runDir": run["runDir"], **entry}
+                for run in runs
+                for entry in (run["checkoutGuard"] or {}).get("roots", [])
+                if entry.get("status") in ("changed", "unverified")
+            ],
             "worktrees": [
                 {"worker": w["id"], "path": w["worktree"], "diff": w["diff"]}
                 for w in workers
@@ -5806,6 +6139,8 @@ def verb_for(names: Sequence[str], singular: str, plural: str) -> str:
 def mode_text(worker: Dict[str, Any]) -> str:
     if worker["mode"] == "write":
         return "write, worktree" if worker["isolate"] else "write"
+    if worker["mode"] == "read-only" and worker.get("worktree"):
+        return "read, checked in worktree"
     return "read" if worker["mode"] == "read-only" else "-"
 
 
@@ -5998,6 +6333,13 @@ def render_markdown(report: Dict[str, Any]) -> str:
         if item["resume"]:
             text += f". Resume {item['provider']} session `{item['resume']}` with the rescue strategy"
         todo.append(text + ".")
+    for item in follow["checkouts"]:
+        found = (f"{counted(item['changedCount'], 'path')} changed during the wave" if item["status"] == "changed"
+                 else "could not be compared")
+        todo.append(
+            f"- Check `{item['root']}` with git status and git diff before integrating: {found}, and "
+            f"{listed(item['workers'])} cannot be confined to a worktree. Ask the user before keeping or discarding."
+        )
     for item in follow["worktrees"]:
         changed = f": {change_text(item['diff'])}" if item["diff"] else ", no changes"
         todo.append(f"- Review worktree `{item['path']}` from `{item['worker']}`{changed}. Remove it once handled.")
@@ -6053,6 +6395,9 @@ def render_status(report: Dict[str, Any]) -> str:
             why = item["error"] or "; ".join(item["reasons"]) or item["status"]
             items.append(f"{item['worker']} ({why[:90]})")
         lines.append("Needs attention: " + "; ".join(items))
+    if follow["checkouts"]:
+        lines.append("Check with git status/diff: " + ", ".join(
+            f"{item['root']} ({item['status']})" for item in follow["checkouts"]))
     if follow["worktrees"]:
         lines.append("Open worktrees: " + ", ".join(item["worker"] for item in follow["worktrees"]))
     value = totals["value"]
@@ -6177,9 +6522,11 @@ def doctor_payload(policy_path: Path) -> Dict[str, Any]:
     }
 
 
-def scaffold_plan(strategy: str, workers: int, cwd: str, provider: str) -> Dict[str, Any]:
+def scaffold_plan(
+    strategy: str, workers: int, cwd: str, provider: str, adapters: Sequence[str] = ()
+) -> Dict[str, Any]:
     strategy = normalized_strategy(strategy, "scaffold strategy")
-    provider = normalized_provider(provider)
+    provider = normalized_provider(provider, adapters)
     if strategy == "auto":
         strategy = "economy"
         workers = 1
@@ -6584,7 +6931,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(entry, indent=2, ensure_ascii=False))
             return 0
         if args.command == "scaffold":
-            plan = scaffold_plan(args.strategy, args.workers, args.cwd, args.provider)
+            policy_path = (getattr(args, "policy", None) or default_policy_path()).expanduser().resolve()
+            adapters = tuple(playbook_settings(policy_path).get("adapters") or {})
+            plan = scaffold_plan(args.strategy, args.workers, args.cwd, args.provider, adapters)
             if args.write:
                 atomic_write_json(args.write, plan)
             print(json.dumps(plan, indent=2))
@@ -6610,13 +6959,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "maxConcurrent": plan["maxConcurrent"],
                 "budget": plan["budget"],
                 "policyPath": str(policy_path),
+                "decisions": plan.get("decisions", []),
                 "warnings": plan_warnings(plan),
                 "workers": [
                     {
                         "id": worker["id"],
                         "provider": worker["provider"],
                         "requestedProvider": worker["requestedProvider"],
+                        "adapter": worker.get("adapter"),
                         "mode": worker["mode"],
+                        "verifyReadOnly": worker.get("verifyReadOnly", False),
                         "isolate": worker["isolate"],
                     }
                     for worker in plan["workers"]
