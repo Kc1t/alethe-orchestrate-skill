@@ -138,7 +138,8 @@ Custom adapters, Kimi, Agy and Claude are not confined to their cwd, so they can
 their worktree: their shell commands can reach any path, Claude's included, since its write workers
 get Bash to run their own checks. Only Codex is confined, by its sandbox. When they run with `isolate: true`, `run` snapshots each source checkout and its
 submodules before and after the wave and reports the difference as `checkoutGuard`; the lead
-still checks with `git status` and `git diff`.
+still checks with `git status` and `git diff`. A writer on one of them without `isolate: true`
+writes straight into the checkout, so `validate` and `dry-run` warn about it.
 
 Give a custom CLI the narrowest tool permission that still lets it write, such as Kiro's
 `--trust-tools=fs_read,fs_write` or Copilot's `--allow-tool write`. Known unsafe flags, including

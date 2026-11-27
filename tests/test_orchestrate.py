@@ -260,6 +260,29 @@ class RunnerTest(Fixtures):
         self.assertNotIn("seeds/a.txt", found[0])
         self.assertEqual(warnings(["seeds", "README.md", "notes.txt"]), [])
 
+    def test_dry_run_warns_every_unconfined_writer_without_isolate(self):
+        workers = [
+            self.worker("custom", "write", ["write", "a.txt"], "text", self.root),
+            {"id": "claude", "provider": "claude", "mode": "write", "cwd": str(self.root), "task": "Edit a file."},
+            {"id": "kimi", "provider": "kimi", "mode": "write", "cwd": str(self.root), "task": "Edit a file."},
+            {"id": "codex", "provider": "codex", "mode": "write", "cwd": str(self.root), "task": "Edit a file."},
+        ]
+        plan = self.write_plan("unconfined", {"version": 1, "strategy": "balanced", "workers": workers})
+        code, out, err = self.call("dry-run", plan, "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        found = {item.split(":")[0]: item for item in json.loads(out)["warnings"] if "is not confined to its cwd" in item}
+        self.assertEqual(sorted(found), ["claude", "custom", "kimi"])
+        self.assertIn(f"custom: {Path(sys.executable).stem} is not confined", found["custom"])
+        self.assertIn("kimi is not confined to its cwd, approves every tool", found["kimi"])
+        self.assertIn("give it isolate: true", found["claude"])
+        repo = self.make_repo()
+        isolated = {"id": "isolated", "provider": "claude", "mode": "write", "isolate": True, "cwd": str(repo),
+                    "task": "Edit a file."}
+        code, out, err = self.call("dry-run", self.write_plan("isolated", {"version": 1, "workers": [isolated]}),
+                                   "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        self.assertFalse([item for item in json.loads(out)["warnings"] if "is not confined to its cwd" in item])
+
 
     def test_long_or_unknown_notes_are_refused(self):
         worker = self.worker("a", "read-only", ["claude"], "json", self.root)

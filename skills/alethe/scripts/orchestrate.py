@@ -5354,8 +5354,13 @@ def plan_warnings(plan: Dict[str, Any]) -> List[str]:
             warnings.append(
                 f"{name} runs on {worker['provider']}'s default model, which may be its most expensive; set a tier or a model"
             )
-        if worker["provider"] == "kimi" and worker["mode"] == "write" and not worker["isolate"]:
-            warnings.append(f"{name}: Kimi writes without asking; give it isolate: true")
+        if worker["mode"] == "write" and not worker["isolate"] and worker["provider"] not in CONFINED_PROVIDERS:
+            cli = worker.get("adapter") or (Path(worker["command"]).stem if worker["provider"] == "custom" else worker["provider"])
+            approves = ", approves every tool" if worker["provider"] == "kimi" else ""
+            warnings.append(
+                f"{name}: {cli} is not confined to its cwd{approves} and writes straight into your checkout; "
+                "give it isolate: true so it works in a worktree that checkoutGuard watches"
+            )
         if (
             worker["provider"] in ("codex", "claude")
             and not worker["mcp"]
