@@ -25,6 +25,7 @@ class SecurityTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="security-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         previous = Path.cwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
@@ -180,6 +181,21 @@ class SecurityTest(unittest.TestCase):
                     self.assertIn("error_during_execution", message)
         self.assertEqual(r.result_text_from_values([{"type": "system", "text": "internal summary"}]), "")
         self.assertEqual(r.result_text_from_values([{"type": "rate_limit_event", "text": "quota"}]), "")
+
+    def test_workers_needing_a_worktree_are_refused_outside_git(self):
+        outside = tempfile.TemporaryDirectory(prefix="no-git-")
+        self.addCleanup(outside.cleanup)
+        folder = Path(outside.name).resolve()
+        previous = Path.cwd()
+        os.chdir(folder)
+        self.addCleanup(os.chdir, previous)
+        for provider in ("agy", "kimi"):
+            with self.subTest(provider=provider), self.assertRaisesRegex(
+                    r.PlanError, f"{provider} has no read-only mode, so it runs in a git worktree.*ask the user whether to use codex"):
+                self.resolve(self.worker(provider, cwd=str(folder)), directory=folder)
+        with self.assertRaisesRegex(r.PlanError, "isolate runs it in a git worktree.*ask the user whether to drop isolate"):
+            self.resolve(self.worker("claude", cwd=str(folder), mode="write", isolate=True), directory=folder)
+        self.assertFalse(self.resolve(self.worker("claude", cwd=str(folder)), directory=folder)["workers"][0]["isolate"])
 
     def test_agy_read_only_runs_in_a_checked_worktree(self):
         worker = self.resolve(self.worker("agy"))["workers"][0]

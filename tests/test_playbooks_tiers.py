@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -105,6 +106,7 @@ class PlaybookSettingsTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         # Resolve so Windows 8.3 short names (RUNNER~1) match the long paths the runner reports.
         self.root = Path(self.temporary.name).resolve()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         previous_cwd = Path.cwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous_cwd)

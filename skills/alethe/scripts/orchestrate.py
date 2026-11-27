@@ -2088,6 +2088,10 @@ def require_string(value: Any, label: str) -> str:
     return value.strip()
 
 
+def inside_git_checkout(path: Path) -> bool:
+    return any((folder / ".git").exists() for folder in (path, *path.parents))
+
+
 def optional_name(value: Any, label: str) -> Optional[str]:
     if value is None:
         return None
@@ -2419,6 +2423,13 @@ def validate_plan(
             isolate = True
         elif isolate and mode != "write":
             raise PlanError(f"worker {worker_id} only needs isolate in write mode")
+        if isolate and not inside_git_checkout(cwd):
+            if verify_read_only:
+                raise PlanError(f"worker {worker_id}: {adapter_id or requested_provider} has no read-only mode, so it runs in "
+                                f"a git worktree, but {cwd} is not a git repository; ask the user whether to use codex "
+                                "or claude for this read-only work or to run git init there")
+            raise PlanError(f"worker {worker_id}: isolate runs it in a git worktree, but {cwd} is not a git repository; "
+                            "ask the user whether to drop isolate or to run git init there")
         seed_paths = item.get("seedPaths", [])
         if not isinstance(seed_paths, list):
             raise PlanError(f"worker {worker_id} seedPaths must be an array")

@@ -400,7 +400,9 @@ summary. Run it first after compaction or in a new session, instead of reading t
 
 `isolate: true` creates a detached worktree under `.alethe/worktrees/`. It is allowed for a writer,
 and is set on its own for a read-only worker on a CLI without read-only (`verifyReadOnly`); it is
-never removed automatically. Unless the repository already ignores that folder, the
+never removed automatically. A worktree needs a git repository, so `validate`, `dry-run` and `run`
+refuse such a worker when its `cwd` is not inside one: run it in a repository, or use Codex or
+Claude, which keep read-only work in place. Unless the repository already ignores that folder, the
 runner adds `/.alethe/worktrees/` to the local `.git/info/exclude`, which is never committed, so
 worktrees stay out of `git status`.
 

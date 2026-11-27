@@ -311,7 +311,10 @@ refuses that plan. Never drop or change the effort silently. For each decision:
    `alethe-prices.json` next to the policy; never guess. See [references/operations.md](references/operations.md).
    Preview with `dry-run`: runner strategy, providers, concurrency, prompt tokens, budget and
    `listPriceEstimateUsd` (an estimate) and `quotaForecast`. Fix warnings, including default
-   models, low providers and the stop line, or explain why they do not apply.
+   models, low providers and the stop line, or explain why they do not apply. When `validate`,
+   `dry-run` or `run` refuses a plan, tell the user the reason in one line, even for an explicitly
+   requested orchestration, and ask before acting on what the refusal suggests: never switch a
+   phase's provider, run `git init` or otherwise change the user's folder on your own.
    Before the first wave of an unrequested multi-wave or multi-worker orchestration, show that
    preview in a few lines: playbook, worker count, providers/models, estimate and quota. Wait for
    an ok, including under `balanced`/`save`/`max`. Exempt are passive one-worker delegations to
