@@ -212,7 +212,7 @@ UNIX_DENIED_COMMANDS = (
     "sudo", "su", "doas", "rm", "dd", "shred", "chown", "shutdown", "reboot", "poweroff",
     "git push", "git commit", "git reset", "git checkout", "git clean",
 )
-CLAUDE_DENIED_COMMANDS = {
+DENIED_COMMANDS = {
     "linux": (*UNIX_DENIED_COMMANDS, "pkexec", "mkfs", "systemctl"),
     "darwin": (*UNIX_DENIED_COMMANDS, "diskutil", "launchctl"),
     "win32": (*UNIX_DENIED_COMMANDS, "Remove-Item", "ri", "del", "erase", "rd", "rmdir", "format",
@@ -221,12 +221,12 @@ CLAUDE_DENIED_COMMANDS = {
 CLAUDE_SHELL_TOOLS = ("Bash", "PowerShell") if sys.platform == "win32" else ("Bash",)
 
 
-def claude_denied_commands(trust: Optional[Dict[str, Any]]) -> Tuple[str, ...]:
+def denied_commands(trust: Optional[Dict[str, Any]]) -> Tuple[str, ...]:
     configured = (trust or {}).get("deniedCommands")
     if configured is not None:
         return tuple(configured)
     platform = "linux" if sys.platform.startswith("linux") else sys.platform
-    return CLAUDE_DENIED_COMMANDS.get(platform, UNIX_DENIED_COMMANDS)
+    return DENIED_COMMANDS.get(platform, UNIX_DENIED_COMMANDS)
 WORKER_STATUSES = ("DONE", "DONE_WITH_CONCERNS", "BLOCKED", "NEEDS_CONTEXT")
 VERDICTS = ("PASS", "FAIL", "NOT_PROVEN")
 MARKS = ("used", "partial", "discarded")
@@ -792,6 +792,11 @@ def playbook_structure_errors(data: Any) -> List[str]:
         for field in ("modelFlag", "effortFlag"):
             if field in adapter and (not isinstance(adapter[field], str) or not adapter[field].startswith("-")):
                 problem(adapter, field, f"{where}.{field}", "must be a flag such as --model")
+        deny = adapter.get("denyArgs")
+        if deny is not None and (not isinstance(deny, list) or not deny or any(not isinstance(arg, str) for arg in deny)
+                or not any("{command}" in arg for arg in deny)):
+            problem(adapter, "denyArgs", f"{where}.denyArgs",
+                    "must be a list of strings with {command}, such as [--deny-tool, \"shell({command})\"]")
     if "quota" in data:
         quota(data["quota"], data, "quota", "quota")
     if "budget" in data and mapping(data["budget"], data, "budget", "budget", ("warnAt", "whenLow")):
@@ -2432,7 +2437,7 @@ def validate_plan(
             adapter = adapters[adapter_id]
             normalized.update(validate_custom(adapter_worker(item, adapter_id, adapter, worker_id), worker_id, policy["trust"]))
             normalized.update({"adapter": adapter_id, "modelFlag": adapter.get("modelFlag"),
-                               "effortFlag": adapter.get("effortFlag")})
+                               "effortFlag": adapter.get("effortFlag"), "denyArgs": adapter.get("denyArgs")})
         elif requested_provider == "custom":
             normalized.update(validate_custom(item, worker_id, policy["trust"]))
         chosen_provider = choose_provider(requested_provider, normalized, policy)
@@ -2899,7 +2904,7 @@ def build_invocation(
             args += ["--disallowedTools", CLAUDE_AGENT_TOOLS]
             if mode != "read-only":
                 args += [f"{tool}({command}:*)" for tool in CLAUDE_SHELL_TOOLS
-                         for command in claude_denied_commands(worker.get("trust"))]
+                         for command in denied_commands(worker.get("trust"))]
         if mode != "read-only" and "--allowedTools" in help_text and "--disallowedTools" in help_text:
             args += ["--allowedTools", *CLAUDE_SHELL_TOOLS]
         if not worker["mcp"] and "--strict-mcp-config" in help_text:
@@ -2940,6 +2945,13 @@ def build_invocation(
             args += ["--effort", effort]
         if resume:
             args += ["--conversation", resume]
+        if "--settings" in help_text:
+            permissions: Dict[str, Any] = {"deny": [f"command({command})" for command in denied_commands(worker.get("trust"))]}
+            if mode != "read-only":
+                permissions["allow"] = ["command(*)"]
+            settings_path = worker_dir / "agy-settings.json"
+            settings_path.write_text(json.dumps({"permissions": permissions}, indent=2) + "\n", encoding="utf-8")
+            args += ["--settings", str(settings_path)]
         args.append(f"--print={worker['task']}")
         return args, False, "json", result_path
 
@@ -2968,6 +2980,8 @@ def build_invocation(
         if worker.get("adapter") and worker.get(field) and worker.get(flag)
         for part in (worker[flag], worker[field])
     ]
+    pinned += [arg.replace("{command}", command) for command in denied_commands(worker.get("trust"))
+               for arg in (worker.get("denyArgs") or [])]
     at = len(custom_args)
     if pinned and worker["promptTransport"] == "argument" and custom_args and custom_args[-1].startswith("-"):
         at -= 1

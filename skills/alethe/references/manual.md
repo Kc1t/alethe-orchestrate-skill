@@ -19,6 +19,8 @@ custom command bypass flags. `trust.cwdRoots` lists additional absolute director
 use; normally `cwd` must resolve within the checkout where `run` was invoked, or the invoking
 directory outside git. `taskFile` must resolve inside the plan directory or orchestration folder,
 including through symlinks. Copy an external brief there rather than granting it through a plan.
+`trust.deniedCommands`, when set, replaces the shell commands every worker is denied (see Denied
+commands in [providers.md](providers.md)); an empty list denies none.
 
 Worker environments remove names ending in `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD` or
 `_CREDENTIALS` (case-insensitive), except provider auth prefixes: Claude `ANTHROPIC_`/`CLAUDE_CODE_`,
@@ -130,8 +132,8 @@ of a shell tool with a short timeout; wait for the background processes to finis
 
 ```text
 codex --disable multi_agent exec --sandbox read-only|workspace-write --json --output-last-message result.md --cd <cwd> --model <m> --config model_reasoning_effort=<e> --config mcp_servers={} -  < task.md
-claude --print --output-format stream-json --verbose --permission-mode plan|acceptEdits --disallowedTools Agent,Workflow --strict-mcp-config --model <m> --effort <e>  < task.md
-agy --output-format json --mode plan|accept-edits --print-timeout <s>s --add-dir <cwd> --model <m> "--print=<task>"
+claude --print --output-format stream-json --verbose --permission-mode plan|acceptEdits --disallowedTools Agent,Workflow [Bash(<cmd>:*)...] [--allowedTools Bash] --strict-mcp-config --model <m> --effort <e>  < task.md
+agy --output-format json --mode plan|accept-edits --print-timeout <s>s --add-dir <cwd> --model <m> [--settings <file>] "--print=<task>"
 kimi --output-format stream-json --model <m> "--prompt=<task>"
 ```
 
@@ -143,6 +145,10 @@ kimi --output-format stream-json --model <m> "--prompt=<task>"
   completion notice. With the Python runner, use `run <plan> --in current --detach` and repeat
   `wait [--timeout N]` (maximum 540 seconds per call) until `done` is true.
 - Agy and Kimi take the task as an argument; keep it short and point to files instead.
+- Start each worker from its own cwd (`cd` first), so `PWD` matches it: opencode follows `$PWD`.
+- For a write worker, deny the commands in Denied commands ([providers.md](providers.md)): Claude
+  gets `--allowedTools Bash` plus one `Bash(<cmd>:*)` per command after `--disallowedTools`; Agy
+  gets `--settings <file>` holding `{"permissions": {"allow": ["command(*)"], "deny": ["command(<cmd>)"]}}`.
 - Never use bypass flags such as `--dangerously-skip-permissions` or `--yolo` unless the user asked.
 
 ## 5. Read results

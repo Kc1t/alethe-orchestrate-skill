@@ -31,8 +31,8 @@ The equivalent new-session command shapes are:
 
 ```text
 codex --disable multi_agent exec --sandbox read-only|workspace-write --json --output-last-message <result> --cd <cwd> --config mcp_servers={} -
-claude --print --output-format stream-json --verbose --permission-mode plan|acceptEdits --disallowedTools Agent,Workflow --strict-mcp-config [--max-budget-usd <cap>]
-agy --output-format json --mode plan|accept-edits --print-timeout <seconds>s --add-dir <cwd> --print=<task>
+claude --print --output-format stream-json --verbose --permission-mode plan|acceptEdits --disallowedTools Agent,Workflow [Bash(<cmd>:*)...] [--allowedTools Bash] --strict-mcp-config [--max-budget-usd <cap>]
+agy --output-format json --mode plan|accept-edits --print-timeout <seconds>s --add-dir <cwd> [--settings <session file>] --print=<task>
 kimi --output-format stream-json --prompt=<task>
 ```
 
@@ -57,9 +57,26 @@ external deadline even when a provider also offers its own timeout.
   Without that flag, the runner's reported-cost gate can only prevent later workers from starting.
 
 Claude `acceptEdits` does not approve every shell command. The runner requests non-interactive
-permission handling when the installed CLI supports it; a denied command shows up as
-`permissionDenials` in `outcome.json`, and the report warns that the worker's checks may not have
-run.
+permission handling when the installed CLI supports it, so a command that would prompt is denied.
+A Claude write worker therefore gets `--allowedTools Bash` (Bash and PowerShell on Windows), and
+Agy gets a session-only `--settings` file that allows every command in write mode; both also get
+the denied commands below. Read-only workers get no shell allow. A denied command shows up as
+`permissionDenials` in `outcome.json` for Claude and adapters such as Copilot, and the report warns
+that the worker's checks may not have run. Agy's JSON result carries no denials, so read its answer.
+
+## Denied commands
+
+One list of shell commands is denied to every worker, each provider in its own rule syntax: Claude
+`--disallowedTools Bash(<cmd>:*)` (and `PowerShell(<cmd>:*)` on Windows), Agy `permissions.deny`
+`command(<cmd>)` in its session settings, and an adapter through its `denyArgs` template. Deny rules
+win over allows. Codex relies on its sandbox instead, and Kimi has no mechanism, so it stays in a
+disposable worktree. The default list depends on the platform: Unix gets `sudo`, `su`, `doas`, `rm`,
+`dd`, `shred`, `chown`, `shutdown`, `reboot`, `poweroff` and `git push/commit/reset/checkout/clean`;
+Linux adds `pkexec`, `mkfs` and `systemctl`; macOS adds `diskutil` and `launchctl`; Windows adds
+`Remove-Item`, `ri`, `del`, `erase`, `rd`, `rmdir`, `format`, `Format-Volume`, `diskpart`,
+`Stop-Computer`, `Restart-Computer`, `takeown` and `icacls`; other platforms get the Unix list.
+`trust.deniedCommands` in the saved policy replaces it. Rules match the command name, so a denied
+command run from a Makefile or a script still runs.
 
 Kimi's prompt mode always runs in Kimi's auto permission mode, which approves every tool, and it
 refuses `--plan`, `--yolo` and `--auto` together with `--prompt`. A Kimi `mode: read-only` worker
@@ -109,7 +126,8 @@ provider-specific restrictions in arguments; custom adapters do not claim resume
 Onboarding records each checked adapter in the playbooks file under `adapters`. Name that adapter
 as the worker's provider, such as `provider: "copilot"`, and the runner builds the custom worker
 from the entry: `command`, `args`, `promptTransport` and `outputFormat` come from it and may not be
-set on the worker, and the tier's model and effort go through `modelFlag` and `effortFlag`, after
+set on the worker, the tier's model and effort go through `modelFlag` and `effortFlag`, and
+`denyArgs` repeats once per denied command with `{command}` replaced, all after `args`. With
 `args`, or just before a last flag that takes an argument prompt, such as Copilot's `-p`. A model
 without its flag is refused. An effort without its flag, or one the model's `efforts` list in
 `models` leaves out, becomes a decision in `dry-run` that `run` refuses until the user chooses

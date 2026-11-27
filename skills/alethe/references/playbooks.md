@@ -80,6 +80,7 @@ between checks; new session files are discovered at the next due scan.
 | `command`, `args` | The executable and the arguments before the prompt |
 | `promptTransport`, `outputFormat` | As in a custom worker: `stdin` or `argument`; `text`, `json` or `jsonl` |
 | `modelFlag`, `effortFlag` | The flags that take a model id and an effort, when the CLI has them |
+| `denyArgs` | Arguments repeated once per denied command, `{command}` replaced, such as `[--deny-tool, "shell({command})"]` |
 | `checked` | The help command that confirmed the invocation, and when |
 
 A custom adapter cannot enforce read-only work, so `auto` never sends it a `readOnly` phase. A
