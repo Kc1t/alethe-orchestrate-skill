@@ -239,6 +239,28 @@ class RunnerTest(Fixtures):
         self.assertEqual(preview["workers"][0]["why"], "find every caller")
         self.assertEqual(preview["workers"][0]["command"], Path(sys.executable).stem)
 
+    def test_dry_run_warns_an_isolated_worker_about_changes_it_will_not_see(self):
+        repo = self.make_repo()
+        (repo / "README.md").write_text("edited\n", encoding="utf-8")
+        (repo / "notes.txt").write_text("draft\n", encoding="utf-8")
+        (repo / "seeds").mkdir()
+        (repo / "seeds" / "a.txt").write_text("seed\n", encoding="utf-8")
+
+        def warnings(seed_paths):
+            worker = self.worker("build", "write", ["write", "out.txt"], "text", repo, isolate=True, seedPaths=seed_paths)
+            plan = self.write_plan("unseeded", {"version": 1, "workers": [worker]})
+            code, out, err = self.call("dry-run", plan, "--policy", self.policy)
+            self.assertEqual(code, 0, err)
+            return [item for item in json.loads(out)["warnings"] if "will not see" in item]
+
+        found = warnings(["seeds"])
+        self.assertEqual(len(found), 1)
+        self.assertIn("build runs in a worktree made from HEAD, so it will not see 2 uncommitted paths", found[0])
+        self.assertIn("(README.md and notes.txt)", found[0])
+        self.assertNotIn("seeds/a.txt", found[0])
+        self.assertEqual(warnings(["seeds", "README.md", "notes.txt"]), [])
+
+
     def test_long_or_unknown_notes_are_refused(self):
         worker = self.worker("a", "read-only", ["claude"], "json", self.root)
         too_long = self.write_plan("long", {"version": 1, "why": "x" * 501, "workers": [worker]})

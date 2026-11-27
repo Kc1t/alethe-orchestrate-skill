@@ -399,7 +399,8 @@ runner adds `/.alethe/worktrees/` to the local `.git/info/exclude`, which is nev
 worktrees stay out of `git status`.
 
 Worktrees start from `HEAD`. To carry necessary uncommitted state, list only repository-relative
-paths in `seedPaths`. The runner applies tracked diffs and copies explicitly listed untracked files.
+paths in `seedPaths`; `validate` and `dry-run` warn about each isolated worker whose checkout has
+uncommitted paths that `seedPaths` leaves out, since that worker will not see them. The runner applies tracked diffs and copies explicitly listed untracked files.
 Symlinked seed paths are rejected so an isolated worker cannot reach back into the main checkout.
 The runner never stashes or commits the main checkout and never copies the whole dirty repository.
 

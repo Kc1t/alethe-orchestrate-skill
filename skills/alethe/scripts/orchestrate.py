@@ -3597,13 +3597,7 @@ def capture_diff(cwd: Path, worker_dir: Path, isolated: bool) -> Tuple[Optional[
     return diff_path, None
 
 
-def written_in_worktree(cwd: Path, diff_error: Optional[str]) -> Tuple[Optional[List[str]], Optional[bool]]:
-    if diff_error:
-        return None, None
-    try:
-        status = run_git(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=no"])
-    except PlanError:
-        return None, None
+def porcelain_paths(status: bytes) -> List[str]:
     tokens = status.decode("utf-8", errors="surrogateescape").split("\0")
     paths, index = [], 0
     while index < len(tokens):
@@ -3614,7 +3608,18 @@ def written_in_worktree(cwd: Path, diff_error: Optional[str]) -> Tuple[Optional[
         if "R" in token[:2] or "C" in token[:2]:
             index += 1
         paths.append(token[3:])
-    return sorted(paths)[:MAX_LISTED_PATHS], bool(paths)
+    return sorted(paths)
+
+
+def written_in_worktree(cwd: Path, diff_error: Optional[str]) -> Tuple[Optional[List[str]], Optional[bool]]:
+    if diff_error:
+        return None, None
+    try:
+        status = run_git(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=no"])
+    except PlanError:
+        return None, None
+    paths = porcelain_paths(status)
+    return paths[:MAX_LISTED_PATHS], bool(paths)
 
 
 def checkout_root(cwd: Path) -> Optional[Path]:
@@ -5294,6 +5299,19 @@ def dirty_checkout(cwd: str) -> bool:
         return False
 
 
+def unseeded_changes(cwd: str, seed_paths: Sequence[str]) -> List[str]:
+    root = checkout_root(Path(cwd))
+    if root is None:
+        return []
+    try:
+        status = run_git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=no"], timeout=60)
+    except PlanError:
+        return []
+    seeds = [seed.rstrip("/") for seed in seed_paths]
+    return [path for path in porcelain_paths(status)
+            if not any(path == seed or path.startswith(seed + "/") for seed in seeds)]
+
+
 def plan_warnings(plan: Dict[str, Any]) -> List[str]:
     workers = plan["workers"]
     warnings: List[str] = list(plan.get("phaseWarnings", []))
@@ -5348,6 +5366,14 @@ def plan_warnings(plan: Dict[str, Any]) -> List[str]:
             warnings.append(
                 f"{name} writes in a checkout with uncommitted changes, so its diff will include them; "
                 "use isolate: true or commit first"
+            )
+        unseeded = unseeded_changes(worker["cwd"], worker["seedPaths"]) if worker["isolate"] else []
+        if unseeded:
+            shown = listed(unseeded) if len(unseeded) <= 3 else f"{', '.join(unseeded[:3])} and {len(unseeded) - 3} more"
+            warnings.append(
+                f"{name} runs in a worktree made from HEAD, so it will not see "
+                f"{counted(len(unseeded), 'uncommitted path')} of its checkout ({shown}); "
+                "commit them or list the ones it needs in seedPaths"
             )
     return warnings
 
