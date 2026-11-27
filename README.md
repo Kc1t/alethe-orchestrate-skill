@@ -88,10 +88,24 @@ Off modes leave a quick silent hook check; uninstall the plugin to stop the scri
 ## Worker safety
 
 Workers get provider-specific authentication, with unrelated secret variables removed. The runner
-requires real read-only support, confines working directories and task files, and checks worktree
-paths, unsafe arguments and process identities. Internal git calls disable hooks and fsmonitor.
-Exceptions belong in the saved user policy's `trust` block (`allowUnsafe`, `cwdRoots`, `workerEnv`),
-changed only at your explicit request; a plan cannot authorize them.
+confines working directories and task files, and checks worktree paths, unsafe arguments and
+process identities. Internal git calls disable hooks and fsmonitor. Exceptions belong in the saved
+user policy's `trust` block (`allowUnsafe`, `cwdRoots`, `workerEnv`, `deniedCommands`), changed
+only at your explicit request; a plan cannot authorize them.
+
+- **Denied commands:** every worker is denied destructive shell commands such as `sudo`, `rm`,
+  `dd` and `git push/commit/reset/checkout/clean`, chosen per platform and written in each CLI's own
+  rule syntax. `trust.deniedCommands` replaces the list. Claude write workers may run every other
+  shell command, so they can run their own checks.
+- **Checked read-only:** Agy, Kimi and custom CLIs cannot enforce read-only, so their read-only
+  workers run in a disposable worktree and git status confirms afterwards that they wrote nothing.
+- **Checkout guard:** only Codex is confined to its worktree. When isolated workers on other CLIs
+  run, each source checkout and its submodules are compared before and after the wave, and the
+  report lists any change for you to review. Writers sharing a checkout are credited with the
+  changes made while they ran.
+- **Complete worktrees:** worktrees get the lead's submodules from the local copy, with no network.
+  `validate` and `dry-run` list uncommitted changes an isolated worker will not see, warn about
+  unconfined writers without `isolate`, and refuse a worktree in a folder outside git.
 
 `/alethe clean` previews completed folders older than 14 days. Use `clean --older-than DAYS --yes`
 to delete eligible folders; current sessions, unfinished work and open worktrees are kept.
@@ -171,18 +185,21 @@ A playbook is a starting point. `skip`, `add`, `switch` and `freeform` change it
 |:-:|---|---|---|:-:|---|
 | <img src="./docs/assets/agents/claude-code.png" width="28" height="28" alt=""><br>**Claude Code** | `claude` | `plan` permission mode | `acceptEdits` | ✓ | Tokens and cost |
 | <img src="./docs/assets/agents/codex.png" width="28" height="28" alt=""><br>**Codex** | `codex` | `read-only` sandbox | `workspace-write` sandbox | ✓ | Tokens |
-| <img src="./docs/assets/agents/antigravity.png" width="28" height="28" alt=""><br>**Antigravity** | `agy` | `plan` mode | `accept-edits` mode | ✓ | Tokens |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/agents/kimi-dark.svg"><img src="./docs/assets/agents/kimi-light.svg" width="28" height="28" alt=""></picture><br>**Kimi Code** | `kimi` | Contract, checked afterwards | Prompt mode, in its own worktree | ✓ | Nothing |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/agents/shell-dark.svg"><img src="./docs/assets/agents/shell-light.svg" width="28" height="28" alt=""></picture><br>**Any other CLI** | your adapter | Contract, checked afterwards | Its narrowest write flag | | Whatever its output carries |
+| <img src="./docs/assets/agents/antigravity.png" width="28" height="28" alt=""><br>**Antigravity** | `agy` | `plan` mode, in a checked worktree | `accept-edits` mode | ✓ | Tokens |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/agents/kimi-dark.svg"><img src="./docs/assets/agents/kimi-light.svg" width="28" height="28" alt=""></picture><br>**Kimi Code** | `kimi` | Checked worktree | Prompt mode, with deny rules in its own worktree | ✓ | Nothing |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/agents/shell-dark.svg"><img src="./docs/assets/agents/shell-light.svg" width="28" height="28" alt=""></picture><br>**Any other CLI** | your adapter | Checked worktree | Its narrowest write flag | | Whatever its output carries |
 
 Any other CLI with a non-interactive mode, such as Kiro, Copilot CLI or Gemini CLI, runs as a custom worker.
+`/alethe setup` records it under `adapters` in your playbooks, and a worker names it directly, such as
+`provider: "copilot"`, so your tiers' models and efforts reach it through the adapter's flags. An
+effort a CLI or model cannot take is never dropped silently: the lead asks you first.
 
 ## Why It's Different
 
 - **Real spend, never estimated:** tokens and cost as each CLI reported them, split between used and discarded results.
 - **Enforced limits:** budgets per wave and per orchestration, a hard cost cap on Claude workers, no subagents.
 - **Never runs your quota dry:** it reads Claude and Codex usage before every wave, refuses to start workers past a stop line, and asks you, with options, before it would spend past it.
-- **Lean, checked workers:** no MCP servers in Codex and Claude workers, and git catches a read-only worker that wrote.
+- **Lean, checked workers:** no MCP servers in Codex and Claude workers, destructive commands denied, and git catches a read-only worker that wrote or an isolated one that wrote outside its worktree.
 - **Easy to audit:** Python's standard library only, no shell, no network, no install scripts.
 
 <p align="center">

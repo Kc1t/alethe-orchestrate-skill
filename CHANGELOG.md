@@ -7,36 +7,39 @@ Alethe installs and updates the skill by that number.
 
 Added:
 
-- A worker can name an adapter recorded under `adapters` in the playbooks file, such as
-  `provider: "copilot"`, instead of `custom`. The runner builds the custom worker from that entry
-  and passes the tier's model and effort through the adapter's `modelFlag` and `effortFlag`, so
-  tiers set for that CLI now apply. Hand-set `command`, `args`, `promptTransport` or
-  `outputFormat` on such a worker, or a model or effort without its flag, is refused. `scaffold
-  --provider` accepts adapter ids.
-- `validate` and `dry-run` warn when a worker leaves the provider its playbook phase names, unless a
-  rule of that phase switches to it. Retry waves such as `build-retry` are checked against `build`.
-
-- An effort the provider or model cannot take (an adapter without `effortFlag`, Kimi, or a model
-  whose `models` entry lists other `efforts`) is reported under `decisions` in `validate` and
-  `dry-run`, with the efforts, models and providers that can take it and a default; `run` refuses
-  the plan until the lead asks the user, who has 2 minutes before the default applies. Plan
-  `effort: null` drops the tier effort.
-- `run` compares each source checkout and its submodules before and after a wave when isolated
-  workers run on providers that cannot be confined to their worktree (all but Codex and Claude),
-  and reports `checkoutGuard`; `report` lists changed checkouts to check with git status and diff.
-  Files of non-isolated writers in the same checkout are not counted.
+- Workers can name an adapter from the playbooks file as their provider (`provider: "copilot"`);
+  the tier's model and effort go through its `modelFlag` and `effortFlag`. `scaffold --provider`
+  accepts adapter ids.
+- Adapter fields `promptFlag` (prompt flag placed last) and `denyArgs` (repeated per denied command).
+- `decisions` in `validate`/`dry-run` for an effort the provider or model cannot take; `run` refuses
+  until the user picks, with a 2-minute default. Plan `effort: null` drops the tier effort.
+- Warning when a worker leaves its playbook phase's provider.
+- `checkoutGuard`: source checkouts and submodules are compared around waves with isolated workers
+  on unconfined providers (all but Codex).
+- Platform-specific denied shell commands for Claude, Agy and adapters; `trust.deniedCommands`
+  replaces the list.
+- Deny rules for isolated Kimi workers in `.kimi-code/local.toml`.
+- Submodules are cloned into worktrees from the local copy.
+- `validate`/`dry-run` list uncommitted changes an isolated worker will not see.
+- `sharedChanges`: changes in a shared checkout are credited to the workers running at the time.
 
 Changed:
 
-- A `mode: read-only` worker on Kimi or a custom CLI is no longer refused: it runs in a disposable
-  worktree, and after it ends the runner checks with git status that it wrote nothing, setting
-  `readOnlyViolation` and `touchedFiles` when it did. `dry-run` shows `verifyReadOnly` and warns,
-  research waves accept these workers, and the lead must check the worktree and `checkoutGuard`
-  with git status and git diff before using the answer.
-- Playbook `models` entries may carry `efforts`, validated as a list of effort names.
-- Playbook `adapters` entries are validated: `command` is required, `args` is a list of strings,
-  `promptTransport` and `outputFormat` use the custom-worker values, flags start with `-`, and an
-  adapter id cannot be a built-in provider.
+- Read-only workers on Agy, Kimi and custom CLIs run in a disposable worktree checked with git
+  status (`verifyReadOnly`, `readOnlyViolation`, `touchedFiles`) instead of being refused.
+  `provider: auto` routes read-only work only to Codex or Claude.
+- Claude write workers may run shell commands except denied ones; Claude is no longer treated as
+  confined.
+- The missing-`isolate` warning covers every unconfined writer.
+- `validate` refuses worktrees in folders outside git.
+- Unknown effort names no longer rank as medium; adapter commands match by stem, ignoring case.
+- Playbook `models` entries accept `efforts`; `adapters` entries are validated.
+
+Fixed:
+
+- opencode workers wrote into the lead checkout; `PWD` is now the worker's cwd.
+- Copilot answers and permission denials were lost.
+- Diff stats counted line endings on Git for Windows; internal git calls keep the system config.
 
 ## 24 (2026-11-04)
 
