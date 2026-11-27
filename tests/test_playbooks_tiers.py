@@ -353,6 +353,8 @@ class PlaybookSettingsTest(unittest.TestCase):
         self.assertEqual({name for name, flags in runner.PROVIDER_CAPABILITIES.items() if not flags["effort"]}, {"kimi"})
         self.assertEqual(runner.provider_efforts({}, "kimi", None), ([], "kimi takes no effort"))
         self.assertEqual(runner.provider_efforts({}, "claude", "sonnet"), (None, ""))
+        self.assertEqual(runner.provider_efforts({}, "opencode", None)[0], [])
+        self.assertEqual(runner.provider_efforts({}, "opencode", "opencode-go/glm-5.3"), (None, ""))
 
     def test_workers_off_the_phase_provider_are_warned_in_validate_and_dry_run(self):
         self.write_adapter_playbooks()

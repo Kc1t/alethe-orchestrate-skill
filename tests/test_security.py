@@ -220,6 +220,24 @@ class SecurityTest(unittest.TestCase):
         status, text, _, error = r.classify_result("agy", "json", stdout, result, 0, False)
         self.assertEqual(r.classify_failure(status, error, self.root / "missing-stderr", text, False)[0], "permission_denied")
 
+    def test_opencode_gets_its_rules_and_reports_denials_session_and_summed_tokens(self):
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps({"version": 1, "workers": [self.worker("opencode", mode="write")]}))
+        output = io.StringIO()
+        with self.fake_cli(), contextlib.redirect_stdout(output):
+            r.run_batch(plan, self.root / "run", self.policy, None)
+        worker = json.loads(output.getvalue())["workers"][0]
+        self.assertEqual(worker["permissionDenials"], ["shell: sudo -n true"])
+        self.assertEqual(worker["sessionId"], "ses_fake")
+        metrics = worker["metrics"]
+        self.assertEqual(metrics["usage"], {"inputTokens": 200, "cacheReadTokens": 800, "cacheWriteTokens": 0, "outputTokens": 50})
+        self.assertAlmostEqual(metrics["totalCostUsd"], 0.02)
+        result = Path(worker["resultPath"]).read_text(encoding="utf-8")
+        self.assertIn('"external_directory": "deny"', result)
+        self.assertIn('"sudo *": "deny"', result)
+        self.assertFalse(self.resolve(self.worker("opencode", mode="write"))["workers"][0]["verifyReadOnly"])
+        self.assertEqual(self.resolve(self.worker("opencode"))["workers"][0]["verifyReadOnly"], True)
+
     def test_environment_filters_secrets_and_keeps_provider_auth_and_user_allowlist(self):
         secrets = {"GITHUB_TOKEN": "github", "AWS_SECRET": "aws", "db_password": "db", "AWS_CREDENTIALS": "aws",
                    "SERVICE_KEY": "key", "ANTHROPIC_API_KEY": "anthropic", "CLAUDE_CODE_TOKEN": "claude",

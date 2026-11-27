@@ -80,7 +80,7 @@ UNSAFE_FLAGS = {
 BATCH_SUFFIXES = (".cmd", ".bat")
 BATCH_UNSAFE = re.compile(r'["&|<>^%!\r\n]')
 PROVIDER_ALIASES = {"antigravity": "agy"}
-BUILTIN_PROVIDERS = ("codex", "claude", "agy", "kimi")
+BUILTIN_PROVIDERS = ("codex", "claude", "agy", "kimi", "opencode")
 PROVIDER_CAPABILITIES: Dict[str, Dict[str, bool]] = {
     "codex": {
         "structuredOutput": True,
@@ -113,6 +113,14 @@ PROVIDER_CAPABILITIES: Dict[str, Dict[str, bool]] = {
         "resume": True,
         "tokenUsage": False,
         "effort": False,
+    },
+    "opencode": {
+        "structuredOutput": True,
+        "readOnly": False,
+        "write": True,
+        "resume": True,
+        "tokenUsage": True,
+        "effort": True,
     },
     "custom": {
         "structuredOutput": False,
@@ -250,6 +258,16 @@ def write_kimi_rules(worktree: Path, trust: Optional[Dict[str, Any]], read_only:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return True
+
+
+def opencode_config(trust: Optional[Dict[str, Any]], read_only: bool) -> str:
+    bash: Dict[str, str] = {"*": "allow"}
+    for command in denied_commands(trust):
+        bash[command] = bash[f"{command} *"] = "deny"
+    permission: Dict[str, Any] = {"bash": bash, "external_directory": "deny", "task": "deny"}
+    if read_only:
+        permission["edit"] = "deny"
+    return json.dumps({"permission": permission})
 
 
 def denied_commands(trust: Optional[Dict[str, Any]]) -> Tuple[str, ...]:
@@ -2231,6 +2249,8 @@ def provider_efforts(
         return [], f"adapters.{provider} has no effortFlag"
     if not PROVIDER_CAPABILITIES.get(provider, {}).get("effort", True):
         return [], f"{provider} takes no effort"
+    if provider == "opencode" and not model:
+        return [], "opencode takes an effort only as a #variant of a named model"
     efforts = model_efforts(settings, provider, model)
     if efforts is None:
         return None, ""
@@ -2499,7 +2519,7 @@ def validate_plan(
             normalized["routingNote"] = (
                 f"conserved provider {requested_provider} replaced by providerSwitch=automatic"
             )
-        prompt_in_argument = chosen_provider in ("agy", "kimi") or (
+        prompt_in_argument = chosen_provider in ("agy", "kimi", "opencode") or (
             chosen_provider == "custom" and normalized["promptTransport"] == "argument"
         )
         if prompt_in_argument and len(task) > ARGUMENT_PROMPT_LIMIT:
@@ -3039,6 +3059,16 @@ def build_invocation(
         args.append(f"--prompt={worker['task']}")
         return args, False, "jsonl", result_path
 
+    if provider == "opencode":
+        launch = launch_command(resolve_executable("opencode"))
+        args = [*launch, "run", "--standalone", "--format", "json", "--archived"]
+        if model:
+            args += ["--model", f"{model}#{effort}" if effort else model]
+        if resume:
+            args += ["--session", resume]
+        args.append(worker["task"])
+        return args, False, "jsonl", result_path
+
     launch = launch_command(resolve_executable(worker["command"]))
     replacements = {"{cwd}": str(cwd), "{result}": str(result_path)}
     custom_args = []
@@ -3071,7 +3101,8 @@ def build_invocation(
 
 def worker_environment(provider: str = "custom", trust: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     prefixes = {"claude": ("ANTHROPIC_", "CLAUDE_CODE_"), "codex": ("OPENAI_", "CODEX_"),
-                "agy": ("GEMINI_", "GOOGLE_"), "kimi": ("MOONSHOT_", "KIMI_")}.get(provider, ())
+                "agy": ("GEMINI_", "GOOGLE_"), "kimi": ("MOONSHOT_", "KIMI_"),
+                "opencode": ("OPENCODE_",)}.get(provider, ())
     allowed = {name.upper() for name in (trust or {}).get("workerEnv", [])}
     environment = {key: value for key, value in os.environ.items() if key != "CLAUDECODE" and (
         not re.search(r"(?:^|_)(TOKEN|KEY|SECRET|PASSWORD|CREDENTIALS)$", key, re.IGNORECASE)
@@ -3550,11 +3581,19 @@ def extract_metrics(values: Sequence[Any]) -> Dict[str, Any]:
         part = value.get("part")
         if isinstance(part, dict):
             tokens = part.get("tokens")
-            if isinstance(tokens, dict):
+            if isinstance(tokens, dict) and "input" in tokens:
+                cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+                turns.append(normalized_usage({
+                    "inputTokens": tokens.get("input", 0),
+                    "cacheReadTokens": cache.get("read", 0),
+                    "cacheWriteTokens": cache.get("write", 0),
+                    "outputTokens": (number(tokens.get("output")) or 0) + (number(tokens.get("reasoning")) or 0),
+                }))
+            elif isinstance(tokens, dict):
                 metrics["usage"] = normalized_usage(tokens)
             part_cost = number(part.get("cost"))
             if part_cost is not None:
-                metrics["totalCostUsd"] = part_cost
+                metrics["totalCostUsd"] = metrics.get("totalCostUsd", 0) + part_cost
     if turns:
         metrics["usage"] = {key: sum(turn.get(key, 0) for turn in turns) for key in set().union(*turns)}
     if final is not None:
@@ -3890,6 +3929,12 @@ def extract_details(values: Sequence[Any]) -> Dict[str, List[str]]:
         content = value.get("content")
         if value.get("role") == "tool" and isinstance(content, str) and "was denied by permission rule" in content:
             denials.append(commands.get(str(value.get("tool_call_id")), "tool"))
+        part = value.get("part")
+        state = part.get("state") if isinstance(part, dict) and value.get("type") == "tool_use" else None
+        if isinstance(state, dict) and state.get("status") == "error" and str(state.get("error", "")).startswith("Permission denied"):
+            command = (state.get("input") or {}).get("command") if isinstance(state.get("input"), dict) else None
+            tool = str(part.get("tool") or "tool")
+            denials.append(f"{tool}: {command}" if isinstance(command, str) else tool)
         for raw in (value.get("permission_denials"), value.get("denied_actions")):
             if isinstance(raw, list):
                 denials.extend(str(item.get("tool_name") or item.get("toolName") or item.get("display_name")
@@ -4256,6 +4301,8 @@ def run_worker(
             environment["PWD"] = str(cwd)
             if kimi_rules:
                 environment[KIMI_TRUST_ENV] = "true"
+            if worker["provider"] == "opencode":
+                environment["OPENCODE_CONFIG_CONTENT"] = opencode_config(worker.get("trust"), worker["mode"] == "read-only")
             process = start_process(args, cwd, stdin_mode, stdout_file, stderr_file, environment)
             registry.add(process)
             outcome["pid"] = process.pid
@@ -6899,7 +6946,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     editor_parser.add_argument("--out", type=Path, help=f"where to write the page; default {EDITOR_FILE} next to the policy")
     editor_parser.add_argument("--no-open", action="store_true", help="write the page without opening a browser")
     probe_parser = subparsers.add_parser("probe", help="report available built-in providers")
-    probe_parser.add_argument("providers", nargs="*", choices=["codex", "claude", "agy", "kimi"])
+    probe_parser.add_argument("providers", nargs="*", choices=list(BUILTIN_PROVIDERS))
     doctor_parser = subparsers.add_parser("doctor", help="check the environment and saved policy")
     doctor_parser.add_argument("--policy", type=Path)
     for command in ("usage", "models"):
@@ -7065,7 +7112,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(payload, indent=2, ensure_ascii=False))
             return 0
         if args.command == "probe":
-            providers = args.providers or ["codex", "claude", "agy", "kimi"]
+            providers = args.providers or list(BUILTIN_PROVIDERS)
             print(json.dumps([probe_provider(provider) for provider in providers], indent=2))
             return 0
         if args.command in ("usage", "models"):

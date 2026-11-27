@@ -561,6 +561,23 @@ class InvocationTest(unittest.TestCase):
         self.assertNotIn("--yolo", args)
         self.assertEqual(args[-1], "--prompt=Do the unit.\n- second line")
 
+    def test_opencode_runs_standalone_with_the_effort_as_a_model_variant(self):
+        args = self.build("opencode", model="opencode-go/glm-5.3-flash", effort="high", resume="ses_1")
+        self.assertEqual(args[:6], ["opencode", "run", "--standalone", "--format", "json", "--archived"])
+        self.assertEqual(args[args.index("--model") + 1], "opencode-go/glm-5.3-flash#high")
+        self.assertEqual(args[args.index("--session") + 1], "ses_1")
+        self.assertEqual(args[-1], "Do the unit.\n- second line")
+        self.assertNotIn("--model", self.build("opencode", effort="high"))
+
+    def test_opencode_config_denies_commands_subagents_and_outside_edits(self):
+        writer = json.loads(orchestrate.opencode_config({"deniedCommands": ["sudo"]}, False))["permission"]
+        self.assertEqual(writer["bash"], {"*": "allow", "sudo": "deny", "sudo *": "deny"})
+        self.assertEqual((writer["external_directory"], writer["task"]), ("deny", "deny"))
+        self.assertNotIn("edit", writer)
+        reader = json.loads(orchestrate.opencode_config({}, True))["permission"]
+        self.assertEqual(reader["edit"], "deny")
+        self.assertEqual(reader["bash"]["sudo *"], "deny")
+
     def test_codex_resume_keeps_the_sandbox_and_effort(self):
         args = self.build("codex", effort="high", resume="thread-1")
         self.assertEqual(args[:5], ["codex", "--disable", "multi_agent", "--disable", "multi_agent_v2"])

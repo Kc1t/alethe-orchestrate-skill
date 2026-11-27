@@ -1,5 +1,6 @@
 """Local structured-output fixture; never invokes an agent CLI."""
 import json
+import os
 import sys
 
 provider = sys.argv[1]
@@ -7,6 +8,15 @@ args = sys.argv[2:]
 if "--help" in args:
     print("--disable --disallowedTools --strict-mcp-config --max-budget-usd "
           "--permission-prompts --setting-sources --disable-slash-commands --add-dir")
+elif provider == "opencode":
+    config = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT", "{}"))
+    step = {"type": "step_finish", "sessionID": "ses_fake", "part": {"type": "step-finish", "cost": 0.01,
+            "tokens": {"input": 100, "output": 20, "reasoning": 5, "cache": {"read": 400, "write": 0}}}}
+    print(json.dumps({"type": "tool_use", "sessionID": "ses_fake", "part": {"type": "tool", "tool": "shell", "state": {
+        "status": "error", "input": {"command": "sudo -n true"}, "error": "Permission denied: shell"}}}))
+    print(json.dumps(step))
+    print(json.dumps({"type": "text", "sessionID": "ses_fake", "part": {"type": "text", "text": json.dumps(config.get("permission"))}}))
+    print(json.dumps(step))
 elif args == ["features", "list"]:
     print("multi_agent stable true\nmulti_agent_v2 stable false")
 else:
