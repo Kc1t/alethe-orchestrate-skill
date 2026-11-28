@@ -238,6 +238,21 @@ class SecurityTest(unittest.TestCase):
         self.assertFalse(self.resolve(self.worker("opencode", mode="write"))["workers"][0]["verifyReadOnly"])
         self.assertEqual(self.resolve(self.worker("opencode"))["workers"][0]["verifyReadOnly"], True)
 
+    def test_copilot_reports_denials_session_premium_requests_and_its_answer(self):
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps({"version": 1, "workers": [self.worker("copilot", mode="write")]}))
+        output = io.StringIO()
+        with self.fake_cli(), contextlib.redirect_stdout(output):
+            r.run_batch(plan, self.root / "run", self.policy, None)
+        worker = json.loads(output.getvalue())["workers"][0]
+        self.assertEqual(worker["permissionDenials"], ["bash: sudo -n true"])
+        self.assertEqual(worker["sessionId"], "ses_copilot")
+        self.assertEqual(worker["metrics"], {"premiumRequests": 1})
+        result = Path(worker["resultPath"]).read_text(encoding="utf-8")
+        self.assertIn("--excluded-tools task", result)
+        self.assertIn("--deny-tool shell(sudo)", result)
+        self.assertTrue(self.resolve(self.worker("copilot"))["workers"][0]["verifyReadOnly"])
+
     def test_environment_filters_secrets_and_keeps_provider_auth_and_user_allowlist(self):
         secrets = {"GITHUB_TOKEN": "github", "AWS_SECRET": "aws", "db_password": "db", "AWS_CREDENTIALS": "aws",
                    "SERVICE_KEY": "key", "ANTHROPIC_API_KEY": "anthropic", "CLAUDE_CODE_TOKEN": "claude",

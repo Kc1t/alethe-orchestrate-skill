@@ -569,6 +569,22 @@ class InvocationTest(unittest.TestCase):
         self.assertEqual(args[-1], "Do the unit.\n- second line")
         self.assertNotIn("--model", self.build("opencode", effort="high"))
 
+    def test_copilot_hides_agent_tools_denies_commands_and_takes_the_prompt_last(self):
+        args = self.build("copilot", model="gpt-5.6-luna", effort="high", resume="ses_1", trust={"deniedCommands": ["sudo"]})
+        excluded = args[args.index("--excluded-tools") + 1:args.index("--excluded-tools") + 1 + len(orchestrate.COPILOT_AGENT_TOOLS)]
+        self.assertEqual(tuple(excluded), orchestrate.COPILOT_AGENT_TOOLS)
+        self.assertIn("task", excluded)
+        self.assertEqual(args[args.index("--allow-tool") + 1:args.index("--allow-tool") + 3], ["write", "shell"])
+        self.assertEqual(args[args.index("--deny-tool") + 1], "shell(sudo)")
+        self.assertEqual(args[args.index("--model") + 1], "gpt-5.6-luna")
+        self.assertEqual(args[args.index("--reasoning-effort") + 1], "high")
+        self.assertIn("--resume=ses_1", args)
+        self.assertIn("--disable-builtin-mcps", args)
+        self.assertEqual(args[-1], "--prompt=Do the unit.\n- second line")
+        reader = self.build("copilot", mode="read-only")
+        self.assertNotIn("--allow-tool", reader)
+        self.assertEqual(reader[reader.index("--deny-tool") + 1], "write")
+
     def test_opencode_config_denies_commands_subagents_and_outside_edits(self):
         writer = json.loads(orchestrate.opencode_config({"deniedCommands": ["sudo"]}, False))["permission"]
         self.assertEqual(writer["bash"], {"*": "allow", "sudo": "deny", "sudo *": "deny"})

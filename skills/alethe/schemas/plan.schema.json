@@ -62,7 +62,7 @@
         "provider": {
           "description": "A built-in provider, custom, or the id of an adapter recorded in the playbooks file.",
           "anyOf": [
-            { "enum": ["auto", "codex", "claude", "agy", "antigravity", "kimi", "opencode", "custom"] },
+            { "enum": ["auto", "codex", "claude", "agy", "antigravity", "kimi", "opencode", "copilot", "custom"] },
             { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" }
           ]
         },

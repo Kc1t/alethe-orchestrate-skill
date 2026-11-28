@@ -80,7 +80,7 @@ UNSAFE_FLAGS = {
 BATCH_SUFFIXES = (".cmd", ".bat")
 BATCH_UNSAFE = re.compile(r'["&|<>^%!\r\n]')
 PROVIDER_ALIASES = {"antigravity": "agy"}
-BUILTIN_PROVIDERS = ("codex", "claude", "agy", "kimi", "opencode")
+BUILTIN_PROVIDERS = ("codex", "claude", "agy", "kimi", "opencode", "copilot")
 PROVIDER_CAPABILITIES: Dict[str, Dict[str, bool]] = {
     "codex": {
         "structuredOutput": True,
@@ -120,6 +120,14 @@ PROVIDER_CAPABILITIES: Dict[str, Dict[str, bool]] = {
         "write": True,
         "resume": True,
         "tokenUsage": True,
+        "effort": True,
+    },
+    "copilot": {
+        "structuredOutput": True,
+        "readOnly": False,
+        "write": True,
+        "resume": True,
+        "tokenUsage": False,
         "effort": True,
     },
     "custom": {
@@ -238,6 +246,7 @@ KIMI_RULES_PATH = ".kimi-code/local.toml"
 KIMI_TRUST_ENV = "KIMI_CODE_TRUST_WORKSPACE"
 KIMI_SUBAGENT_TOOLS = ("Agent", "AgentSwarm")
 KIMI_EDIT_TOOLS = ("Edit", "Write")
+COPILOT_AGENT_TOOLS = ("task", "read_agent", "write_agent", "list_agents", "run_dynamic_workflow", "dynamic_workflows_manage")
 
 
 def kimi_command_patterns(command: str) -> List[str]:
@@ -2519,7 +2528,7 @@ def validate_plan(
             normalized["routingNote"] = (
                 f"conserved provider {requested_provider} replaced by providerSwitch=automatic"
             )
-        prompt_in_argument = chosen_provider in ("agy", "kimi", "opencode") or (
+        prompt_in_argument = chosen_provider in ("agy", "kimi", "opencode", "copilot") or (
             chosen_provider == "custom" and normalized["promptTransport"] == "argument"
         )
         if prompt_in_argument and len(task) > ARGUMENT_PROMPT_LIMIT:
@@ -3069,6 +3078,27 @@ def build_invocation(
         args.append(worker["task"])
         return args, False, "jsonl", result_path
 
+    if provider == "copilot":
+        launch = launch_command(resolve_executable("copilot"))
+        args = [*launch, "--output-format", "json", "--no-ask-user", "--no-auto-update",
+                "--excluded-tools", *COPILOT_AGENT_TOOLS]
+        if not worker.get("mcp"):
+            args.append("--disable-builtin-mcps")
+        if mode == "read-only":
+            args += ["--deny-tool", "write"]
+        else:
+            args += ["--allow-tool", "write", "shell"]
+        for command in denied_commands(worker.get("trust")):
+            args += ["--deny-tool", f"shell({command})"]
+        if model:
+            args += ["--model", model]
+        if effort:
+            args += ["--reasoning-effort", effort]
+        if resume:
+            args.append(f"--resume={resume}")
+        args.append(f"--prompt={worker['task']}")
+        return args, False, "jsonl", result_path
+
     launch = launch_command(resolve_executable(worker["command"]))
     replacements = {"{cwd}": str(cwd), "{result}": str(result_path)}
     custom_args = []
@@ -3102,7 +3132,7 @@ def build_invocation(
 def worker_environment(provider: str = "custom", trust: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     prefixes = {"claude": ("ANTHROPIC_", "CLAUDE_CODE_"), "codex": ("OPENAI_", "CODEX_"),
                 "agy": ("GEMINI_", "GOOGLE_"), "kimi": ("MOONSHOT_", "KIMI_"),
-                "opencode": ("OPENCODE_",)}.get(provider, ())
+                "opencode": ("OPENCODE_",), "copilot": ("COPILOT_",)}.get(provider, ())
     allowed = {name.upper() for name in (trust or {}).get("workerEnv", [])}
     environment = {key: value for key, value in os.environ.items() if key != "CLAUDECODE" and (
         not re.search(r"(?:^|_)(TOKEN|KEY|SECRET|PASSWORD|CREDENTIALS)$", key, re.IGNORECASE)
@@ -3565,7 +3595,11 @@ def extract_metrics(values: Sequence[Any]) -> Dict[str, Any]:
         if not isinstance(value, dict):
             continue
         usage = value.get("usage") or value.get("tokenUsage") or value.get("token_usage")
-        if isinstance(usage, dict) and usage:
+        if isinstance(usage, dict) and "premiumRequests" in usage:
+            requests = number(usage.get("premiumRequests"))
+            if requests is not None:
+                metrics["premiumRequests"] = requests
+        elif isinstance(usage, dict) and usage:
             metrics["usage"] = normalized_usage(usage)
             if value.get("type") == "turn.completed":
                 turns.append(normalized_usage(usage))
@@ -3908,13 +3942,15 @@ def extract_details(values: Sequence[Any]) -> Dict[str, List[str]]:
         data = value.get("data")
         if isinstance(data, dict) and value.get("type") == "tool.execution_start":
             arguments = data.get("arguments")
-            command = arguments.get("command") if isinstance(arguments, dict) else None
-            label = f"{data.get('toolName') or 'tool'}: {command}" if isinstance(command, str) else str(data.get("toolName") or "tool")
+            target = (arguments.get("command") or arguments.get("path")) if isinstance(arguments, dict) else None
+            label = f"{data.get('toolName') or 'tool'}: {target}" if isinstance(target, str) else str(data.get("toolName") or "tool")
             commands[str(data.get("toolCallId"))] = label
         if isinstance(data, dict) and value.get("type") == "tool.execution_complete" and data.get("success") is False:
             result = data.get("result")
             content = result.get("content") if isinstance(result, dict) else result
-            if isinstance(content, str) and content.lstrip().startswith("Permission"):
+            error = data.get("error")
+            denied = isinstance(error, dict) and error.get("code") == "denied"
+            if denied or (isinstance(content, str) and content.lstrip().startswith("Permission")):
                 denials.append(commands.get(str(data.get("toolCallId")), str(data.get("toolName") or "tool")))
         for call in value.get("tool_calls") or [] if value.get("role") == "assistant" else []:
             function = call.get("function") if isinstance(call, dict) else None
