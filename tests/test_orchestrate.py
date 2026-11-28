@@ -531,7 +531,7 @@ class RunnerTest(Fixtures):
 
 
 class InvocationTest(unittest.TestCase):
-    HELP = "--disable --setting-sources --permission-prompts --disable-slash-commands --disallowedTools --strict-mcp-config --max-budget-usd --add-dir"
+    HELP = "--disable --setting-sources --permission-prompts --disable-slash-commands --disallowedTools --strict-mcp-config --max-budget-usd --add-dir --settings"
     FEATURES = "multi_agent                              stable             true\nmulti_agent_v2                           stable             false\n"
 
     def build(self, provider, mode="write", cost_cap=None, **extra):
@@ -560,6 +560,16 @@ class InvocationTest(unittest.TestCase):
         args = self.build("kimi")
         self.assertNotIn("--yolo", args)
         self.assertEqual(args[-1], "--prompt=Do the unit.\n- second line")
+
+    def test_agy_writes_a_settings_file_that_allows_commands_in_write_and_only_denies_when_read_only(self):
+        args = self.build("agy", trust={"deniedCommands": ["sudo"]})
+        permissions = json.loads(Path(args[args.index("--settings") + 1]).read_text(encoding="utf-8"))["permissions"]
+        self.assertEqual(permissions["allow"], ["command(*)"])
+        self.assertIn("command(sudo)", permissions["deny"])
+        reader = self.build("agy", mode="read-only", trust={"deniedCommands": ["sudo"]})
+        reader_permissions = json.loads(Path(reader[reader.index("--settings") + 1]).read_text(encoding="utf-8"))["permissions"]
+        self.assertNotIn("allow", reader_permissions)
+        self.assertIn("command(sudo)", reader_permissions["deny"])
 
     def test_opencode_runs_standalone_with_the_effort_as_a_model_variant(self):
         args = self.build("opencode", model="opencode-go/glm-5.3-flash", effort="high", resume="ses_1")

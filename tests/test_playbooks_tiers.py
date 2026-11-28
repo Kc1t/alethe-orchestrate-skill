@@ -255,6 +255,19 @@ class PlaybookSettingsTest(unittest.TestCase):
         self.assertEqual(code, 0, errors)
         self.assertEqual({entry["provider"] for entry in json.loads(output)["workers"]}, {"kiro"})
 
+    def test_adapter_deny_args_repeat_per_denied_command_before_the_prompt_flag(self):
+        self.write_adapter_playbooks(adapter_extra=(
+            "    modelFlag: --model\n    promptFlag: --task\n"
+            "    denyArgs:\n      - --deny-tool\n      - shell({command})\n"))
+        policy = {"trust": {"allowUnsafe": False, "cwdRoots": [], "workerEnv": [], "deniedCommands": ["sudo", "curl"]}}
+        worker = self.resolve(self.plan("kiro", mode="write", isolate=True), policy)["workers"][0]
+        with mock.patch.object(runner, "resolve_executable", side_effect=lambda name: name):
+            argv = runner.build_invocation(worker, self.root, self.root, {}, None, 30)[0]
+        self.assertEqual(argv, [
+            "kiro-cli", "chat", "--no-interactive", "--model", "kiro-fast",
+            "--deny-tool", "shell(sudo)", "--deny-tool", "shell(curl)", "--task", worker["task"],
+        ])
+
     def test_adapter_provider_refuses_hand_set_fields_and_missing_flags_and_checks_read_only(self):
         self.write_adapter_playbooks()
         with self.assertRaisesRegex(runner.PlanError, "takes command from adapters.kiro"):

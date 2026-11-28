@@ -220,6 +220,16 @@ class SecurityTest(unittest.TestCase):
         status, text, _, error = r.classify_result("agy", "json", stdout, result, 0, False)
         self.assertEqual(r.classify_failure(status, error, self.root / "missing-stderr", text, False)[0], "permission_denied")
 
+    def test_the_runner_starts_each_worker_with_its_cwd_as_pwd(self):
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps({"version": 1, "workers": [self.worker("agy", mode="write")]}))
+        output = io.StringIO()
+        with self.fake_cli(), contextlib.redirect_stdout(output), mock.patch.object(r, "start_process", wraps=r.start_process) as start:
+            r.run_batch(plan, self.root / "run", self.policy, None)
+        self.assertEqual(start.call_count, 1)
+        env = start.call_args.args[5]
+        self.assertEqual(env["PWD"], str(self.root))
+
     def test_opencode_gets_its_rules_and_reports_denials_session_and_summed_tokens(self):
         plan = self.root / "plan.json"
         plan.write_text(json.dumps({"version": 1, "workers": [self.worker("opencode", mode="write")]}))
