@@ -1,6 +1,6 @@
 ---
 name: alethe
-description: Orchestrate bounded Codex, Claude Code, Agy, Kimi, OpenCode, or custom CLI workers to finish work with the least lead context and provider usage, following playbooks such as plan big, execute small. Use when the user asks to orchestrate, delegate, compare agents, conserve agent tokens or quota, recover a worker, report what an orchestration did and cost, or work without MCP or Python, when the user types /alethe or a short command such as "alethe report" or "alethe stop", and when they want it on from now on, at any point of a task and alongside other skills. Also use it proactively, without being asked, when a request is large enough to split into bounded independent units, such as a multi-file refactor, a migration, an audit or research across many files. Default passive mode watches session spend and quota and delegates cheaper bounded units; spend reports the lead session. Keep small work with the lead.
+description: Orchestrate bounded Codex, Claude Code, Agy, Kimi, OpenCode, Copilot, or custom CLI workers to finish work with the least lead context and provider usage, following playbooks such as plan big, execute small. Use when the user asks to orchestrate, delegate, compare agents, conserve agent tokens or quota, recover a worker, report what an orchestration did and cost, or work without MCP or Python, when the user types /alethe or a short command such as "alethe report" or "alethe stop", and when they want it on from now on, at any point of a task and alongside other skills. Also use it proactively, without being asked, when a request is large enough to split into bounded independent units, such as a multi-file refactor, a migration, an audit or research across many files. Default passive mode watches session spend and quota and delegates cheaper bounded units; spend reports the lead session. Keep small work with the lead.
 argument-hint: "[task or standing instruction] | on | off | passive | spend | save | max | freestyle | careful | report | status | usage | models | editor | list | stop | clean | skip <phase> | switch <playbook> | freeform | budget <limit> | mark <worker> <used|partial|discarded> | setup | help"
 metadata:
   version: "24"
@@ -290,7 +290,7 @@ refuses that plan. Never drop or change the effort silently. For each decision:
    runner strategy in the current request wins over saved preferences. Treat the word after an
    explicit skill invocation as the playbook or runner strategy when it matches a name.
 3. Run `scripts/orchestrate.py probe` and use only available providers. Read
-   [references/providers.md](references/providers.md) when using Agy, Kimi, OpenCode, resuming a worker, or
+   [references/providers.md](references/providers.md) when using Agy, Kimi, OpenCode, Copilot, resuming a worker, or
    adding a custom CLI.
 4. Give writers disjoint ownership. Use an isolated worktree for concurrent writers; a single
    writer may use the main checkout when existing user changes are preserved.
@@ -373,7 +373,7 @@ briefs, follow [references/briefs.md](references/briefs.md).
 
 Do not put secrets in plans, tasks, arguments, or logs. Do not use bypass flags unless the user
 explicitly requested that loss of isolation; custom workers require `allowUnsafe: true` for known
-unsafe flags and `trust.allowUnsafe: true` in the saved user policy. Agy, Kimi, OpenCode and custom CLIs
+unsafe flags and `trust.allowUnsafe: true` in the saved user policy. Agy, Kimi, OpenCode, Copilot and custom CLIs
 cannot enforce read-only, so their `mode: read-only` workers run in a disposable worktree and the
 runner checks with git status that they wrote nothing (`readOnlyViolation`, `touchedFiles`). Worker `cwd`
 must stay in the invoking checkout (or directory outside git), unless the user allows

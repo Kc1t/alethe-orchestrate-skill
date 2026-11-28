@@ -72,8 +72,8 @@ between checks; new session files are discovered at the next due scan.
 
 ## Providers
 
-`claude`, `codex`, `agy`, `kimi` and `opencode` have built-in adapters. Any other CLI, such as `kiro`,
-`copilot` or `gemini`, runs as a `custom` worker built from its entry in `adapters`:
+`claude`, `codex`, `agy`, `kimi`, `opencode` and `copilot` have built-in adapters. Any other CLI, such
+as `kiro` or `gemini`, runs as a `custom` worker built from its entry in `adapters`:
 
 | Field | Meaning |
 |---|---|

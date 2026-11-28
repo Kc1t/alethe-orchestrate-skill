@@ -13,6 +13,7 @@ argument restrictions in the Windows section below.
 | Agy / Antigravity | `agy` | mode `plan`, in a checked worktree (see below) | `accept-edits` | `--conversation` | JSON result |
 | Kimi Code | `kimi` | none (see below) | prompt mode | `--session` | stream JSON |
 | OpenCode | `opencode` | editors denied, in a checked worktree (see below) | `run --standalone` with permission rules | `--session` | JSON events |
+| Copilot CLI | `copilot` | `write` denied, in a checked worktree (see below) | `write` and `shell` allowed | `--resume` | JSON events |
 
 `antigravity` is accepted as an alias for `agy` in plans.
 
@@ -36,11 +37,12 @@ claude --print --output-format stream-json --verbose --permission-mode plan|acce
 agy --output-format json --mode plan|accept-edits --print-timeout <seconds>s --add-dir <cwd> [--settings <session file>] --print=<task>
 kimi --output-format stream-json --prompt=<task>
 opencode run --standalone --format json --archived [--model <provider/model>[#<effort>]] <task>
+copilot --output-format json --no-ask-user --no-auto-update --excluded-tools task ... --disable-builtin-mcps --allow-tool write shell|--deny-tool write [--deny-tool shell(<cmd>)...] --prompt=<task>
 ```
 
 Codex and Claude receive the task through standard input. Agy and Kimi require it attached to the
 prompt flag: Agy's `--print` otherwise swallows the next flag as the prompt and ignores the real
-one. OpenCode takes it as the last argument. Because the prompt is an argument for them, validation refuses a task longer than about 30,000
+one. OpenCode takes it as the last argument and Copilot as `--prompt=<task>`. Because the prompt is an argument for them, validation refuses a task longer than about 30,000
 characters on Windows or 100,000 elsewhere. Keep stdout and stderr in separate files and enforce an
 external deadline even when a provider also offers its own timeout.
 
@@ -48,8 +50,8 @@ external deadline even when a provider also offers its own timeout.
 
 - **Subagents.** Codex workers run with its `multi_agent` features disabled and Claude workers with
   the `Agent` and `Workflow` tools denied when the installed CLIs advertise those flags. Isolated
-  Kimi workers get deny rules for `Agent` and `AgentSwarm` and OpenCode workers a `task` deny rule
-  (below). Agy, other Kimi and custom
+  Kimi workers get deny rules for `Agent` and `AgentSwarm` OpenCode workers a `task` deny rule and
+  Copilot workers run without their `task` and agent tools (below). Agy, other Kimi and custom
   workers rely on the worker contract. Every worker also runs with `ALETHE_ORCHESTRATE_WORKER=1`,
   and `run` refuses to start inside a worker.
 - **MCP servers.** Codex gets an empty `mcp_servers` table and Claude `--strict-mcp-config`, so
@@ -65,14 +67,15 @@ permission handling when the installed CLI supports it, so a command that would 
 A Claude write worker therefore gets `--allowedTools Bash` (Bash and PowerShell on Windows), and
 Agy gets a session-only `--settings` file that allows every command in write mode; both also get
 the denied commands below. Read-only workers get no shell allow. A denied command shows up as
-`permissionDenials` in `outcome.json` for Claude and adapters such as Copilot, and the report warns
+`permissionDenials` in `outcome.json` for Claude, Copilot and adapters, and the report warns
 that the worker's checks may not have run. Agy's JSON result carries no denials, so read its answer.
 
 ## Denied commands
 
 One list of shell commands is denied to every worker, each provider in its own rule syntax: Claude
 `--disallowedTools Bash(<cmd>:*)` (and `PowerShell(<cmd>:*)` on Windows), Agy `permissions.deny`
-`command(<cmd>)` in its session settings, and an adapter through its `denyArgs` template. Deny rules
+`command(<cmd>)` in its session settings, Copilot `--deny-tool shell(<cmd>)`, and an adapter through its
+`denyArgs` template. Deny rules
 win over allows. An isolated Kimi worker gets them as rules in its worktree and an OpenCode worker
 in its session configuration (below). Codex relies on
 its sandbox instead. The default list depends on the platform: Unix gets `sudo`, `su`, `doas`, `rm`,
@@ -114,6 +117,15 @@ so a read-only worker runs in a disposable worktree and is checked with git stat
 for Agy. The effort goes into the model as OpenCode's `#<variant>` suffix, so an effort without a
 model becomes an effort decision. Denied calls appear as `permissionDenials`, and each `step_finish` event's tokens
 and cost are summed into the worker's metrics.
+
+Copilot workers run in `-p` mode, where a tool request that would prompt is denied. Write workers
+get `--allow-tool write shell`, read-only workers `--deny-tool write` and no shell allow, and both
+get the denied commands as `--deny-tool shell(<cmd>)`, which wins over every allow, even inside
+`&&`. `--excluded-tools` hides `task`, the agent tools and the dynamic workflow tools from the model,
+so it cannot start subagents. Copilot's editor stays in the cwd and the temp directory; its shell
+can still write elsewhere, so a read-only worker runs in a disposable worktree and is checked with
+git status afterwards. Denied calls appear as `permissionDenials`. Copilot reports no tokens: the
+metrics carry `premiumRequests` instead.
 Use Codex or Claude when a read-only unit needs shell commands.
 
 ## Windows
@@ -128,8 +140,8 @@ read runs through `cmd.exe` only when no argument holds a newline, a quote, `&`,
 ## Resuming
 
 Copy a successful worker's `sessionId` into a later worker's `resume` field. Keep the provider the
-same. Codex resumes with the sandbox of the new worker's mode and its effort; Claude, Agy, Kimi and
-OpenCode keep the settings of the original session. Claude streams its events, so a Claude worker that timed
+same. Codex resumes with the sandbox of the new worker's mode and its effort; Claude, Agy, Kimi,
+OpenCode and Copilot keep the settings of the original session. Claude streams its events, so a Claude worker that timed
 out or went quiet still leaves its session id for runner strategy `rescue`.
 
 Resume only a closely related follow-up. If no session ID was emitted, create a new worker with a
@@ -152,17 +164,17 @@ that nothing changed there: any change sets `readOnlyViolation` and lists `touch
 has room. Enforce
 provider-specific restrictions in arguments; custom adapters do not claim resume, token or quota support.
 Onboarding records each checked adapter in the playbooks file under `adapters`. Name that adapter
-as the worker's provider, such as `provider: "copilot"`, and the runner builds the custom worker
+as the worker's provider, such as `provider: "kiro"`, and the runner builds the custom worker
 from the entry: `command`, `args`, `promptTransport` and `outputFormat` come from it and may not be
 set on the worker, the tier's model and effort go through `modelFlag` and `effortFlag`, and
 `denyArgs` repeats once per denied command with `{command}` replaced, all after `args`. With
-`promptFlag`, such as Copilot's `-p`, the runner adds that flag last, right before the prompt;
+`promptFlag`, such as `-p`, the runner adds that flag last, right before the prompt;
 without it, a last argument that is a flag is taken to be the prompt flag and they go before it. A model
 without its flag is refused. An effort without its flag, or one the model's `efforts` list in
 `models` leaves out, becomes a decision in `dry-run` that `run` refuses until the user chooses
 (see Effort decisions in SKILL.md). Use `provider: "custom"` only for a CLI with no entry.
 
-Custom adapters, Kimi, Agy, OpenCode and Claude are not confined to their cwd, so they can write outside
+Custom adapters, Kimi, Agy, OpenCode, Copilot and Claude are not confined to their cwd, so they can write outside
 their worktree: their shell commands can reach any path, Claude's included, since its write workers
 get Bash to run their own checks. Only Codex is confined, by its sandbox. When they run with `isolate: true`, `run` snapshots each source checkout and its
 submodules before and after the wave and reports the difference as `checkoutGuard`; the lead
@@ -170,7 +182,7 @@ still checks with `git status` and `git diff`. A writer on one of them without `
 writes straight into the checkout, so `validate` and `dry-run` warn about it.
 
 Give a custom CLI the narrowest tool permission that still lets it write, such as Kiro's
-`--trust-tools=fs_read,fs_write` or Copilot's `--allow-tool write`. Known unsafe flags, including
+`--trust-tools=fs_read,fs_write`. Known unsafe flags, including
 ones that approve every tool such as `--trust-all-tools`, `--allow-all-tools` and `--yolo`, are
 rejected unless both plan `allowUnsafe: true` and saved policy `trust.allowUnsafe: true` are set.
 Only the user can authorize the policy exception; the plan cannot grant it. Checks include
