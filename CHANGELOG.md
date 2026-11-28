@@ -7,44 +7,47 @@ Alethe installs and updates the skill by that number.
 
 Fixed:
 
-- opencode workers wrote into the lead checkout; `PWD` is now the worker's cwd.
-- Copilot answers and permission denials were lost.
+- opencode workers wrote into the lead checkout; `PWD` is now the worker's cwd (#21).
+- Copilot answers and permission denials were lost (#21).
 
 Changed:
 
 - Read-only workers on Agy, Kimi, OpenCode, Copilot and custom CLIs run in a disposable worktree
   checked with git status (`verifyReadOnly`, `readOnlyViolation`, `touchedFiles`) instead of being
-  refused. `provider: auto` routes read-only work only to Codex or Claude.
+  refused. `provider: auto` routes read-only work only to Codex or Claude (#21).
 - Claude write workers may run shell commands except denied ones; Claude is no longer treated as
-  confined.
-- The missing-`isolate` warning covers every unconfined writer.
-- `validate` refuses worktrees in folders outside git.
-- Unknown effort names no longer rank as medium; adapter commands match by stem, ignoring case.
-- Playbook `models` entries accept `efforts`; `adapters` entries are validated.
+  confined (#21).
+- The missing-`isolate` warning covers every unconfined writer (#21).
+- `validate` refuses worktrees in folders outside git (#21).
+- Unknown effort names no longer rank as medium; adapter commands match by stem, ignoring case
+  (#21).
+- Playbook `models` entries accept `efforts`; `adapters` entries are validated (#21).
 
 Added:
 
 - OpenCode and Copilot are built-in providers: per-run deny rules (OpenCode through
   `OPENCODE_CONFIG_CONTENT` with `run --standalone`, Copilot through `--deny-tool` and
   `--excluded-tools`), subagents off, resume, denials in `permissionDenials`, OpenCode tokens and
-  cost, and Copilot `premiumRequests`.
+  cost, and Copilot `premiumRequests` (#21).
 - Workers can name an adapter from the playbooks file as their provider (`provider: "kiro"`);
   the tier's model and effort go through its `modelFlag` and `effortFlag`. `scaffold --provider`
-  accepts adapter ids.
-- Adapter fields `promptFlag` (prompt flag placed last) and `denyArgs` (repeated per denied command).
+  accepts adapter ids (#21).
+- Adapter fields `promptFlag` (prompt flag placed last) and `denyArgs` (repeated per denied
+  command) (#21).
 - `decisions` in `validate`/`dry-run` for an effort the provider or model cannot take; `run` refuses
-  until the user picks, with a 2-minute default. Plan `effort: null` drops the tier effort.
-- Warning when a worker leaves its playbook phase's provider.
+  until the user picks, with a 2-minute default. Plan `effort: null` drops the tier effort (#21).
+- Warning when a worker leaves its playbook phase's provider (#21).
 - `dry-run` warns when a read-only Claude worker uses the `haiku` alias, which Claude Code bills as
-  Sonnet in plan mode.
+  Sonnet in plan mode (#21).
 - `checkoutGuard`: source checkouts and submodules are compared around waves with isolated workers
-  on unconfined providers (all but Codex).
+  on unconfined providers (all but Codex) (#21).
 - Platform-specific denied shell commands for Claude, Agy, OpenCode, Copilot and adapters;
-  `trust.deniedCommands` replaces the list.
-- Deny rules for isolated Kimi workers in `.kimi-code/local.toml`.
-- Submodules are cloned into worktrees from the local copy.
-- `validate`/`dry-run` list uncommitted changes an isolated worker will not see.
-- `sharedChanges`: changes in a shared checkout are credited to the workers running at the time.
+  `trust.deniedCommands` replaces the list (#21).
+- Deny rules for isolated Kimi workers in `.kimi-code/local.toml` (#21).
+- Submodules are cloned into worktrees from the local copy (#21).
+- `validate`/`dry-run` list uncommitted changes an isolated worker will not see (#21).
+- `sharedChanges`: changes in a shared checkout are credited to the workers running at the time
+  (#21).
 
 ## 24 (2026-11-04)
 
