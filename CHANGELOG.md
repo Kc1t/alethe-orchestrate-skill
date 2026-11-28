@@ -5,29 +5,16 @@ Alethe installs and updates the skill by that number.
 
 ## Unreleased
 
-Added:
+Fixed:
 
-- Workers can name an adapter from the playbooks file as their provider (`provider: "copilot"`);
-  the tier's model and effort go through its `modelFlag` and `effortFlag`. `scaffold --provider`
-  accepts adapter ids.
-- Adapter fields `promptFlag` (prompt flag placed last) and `denyArgs` (repeated per denied command).
-- `decisions` in `validate`/`dry-run` for an effort the provider or model cannot take; `run` refuses
-  until the user picks, with a 2-minute default. Plan `effort: null` drops the tier effort.
-- Warning when a worker leaves its playbook phase's provider.
-- `checkoutGuard`: source checkouts and submodules are compared around waves with isolated workers
-  on unconfined providers (all but Codex).
-- Platform-specific denied shell commands for Claude, Agy and adapters; `trust.deniedCommands`
-  replaces the list.
-- Deny rules for isolated Kimi workers in `.kimi-code/local.toml`.
-- Submodules are cloned into worktrees from the local copy.
-- `validate`/`dry-run` list uncommitted changes an isolated worker will not see.
-- `sharedChanges`: changes in a shared checkout are credited to the workers running at the time.
+- opencode workers wrote into the lead checkout; `PWD` is now the worker's cwd.
+- Copilot answers and permission denials were lost.
 
 Changed:
 
-- Read-only workers on Agy, Kimi and custom CLIs run in a disposable worktree checked with git
-  status (`verifyReadOnly`, `readOnlyViolation`, `touchedFiles`) instead of being refused.
-  `provider: auto` routes read-only work only to Codex or Claude.
+- Read-only workers on Agy, Kimi, OpenCode, Copilot and custom CLIs run in a disposable worktree
+  checked with git status (`verifyReadOnly`, `readOnlyViolation`, `touchedFiles`) instead of being
+  refused. `provider: auto` routes read-only work only to Codex or Claude.
 - Claude write workers may run shell commands except denied ones; Claude is no longer treated as
   confined.
 - The missing-`isolate` warning covers every unconfined writer.
@@ -35,11 +22,29 @@ Changed:
 - Unknown effort names no longer rank as medium; adapter commands match by stem, ignoring case.
 - Playbook `models` entries accept `efforts`; `adapters` entries are validated.
 
-Fixed:
+Added:
 
-- opencode workers wrote into the lead checkout; `PWD` is now the worker's cwd.
-- Copilot answers and permission denials were lost.
-- Diff stats counted line endings on Git for Windows; internal git calls keep the system config.
+- OpenCode and Copilot are built-in providers: per-run deny rules (OpenCode through
+  `OPENCODE_CONFIG_CONTENT` with `run --standalone`, Copilot through `--deny-tool` and
+  `--excluded-tools`), subagents off, resume, denials in `permissionDenials`, OpenCode tokens and
+  cost, and Copilot `premiumRequests`.
+- Workers can name an adapter from the playbooks file as their provider (`provider: "kiro"`);
+  the tier's model and effort go through its `modelFlag` and `effortFlag`. `scaffold --provider`
+  accepts adapter ids.
+- Adapter fields `promptFlag` (prompt flag placed last) and `denyArgs` (repeated per denied command).
+- `decisions` in `validate`/`dry-run` for an effort the provider or model cannot take; `run` refuses
+  until the user picks, with a 2-minute default. Plan `effort: null` drops the tier effort.
+- Warning when a worker leaves its playbook phase's provider.
+- `dry-run` warns when a read-only Claude worker uses the `haiku` alias, which Claude Code bills as
+  Sonnet in plan mode.
+- `checkoutGuard`: source checkouts and submodules are compared around waves with isolated workers
+  on unconfined providers (all but Codex).
+- Platform-specific denied shell commands for Claude, Agy, OpenCode, Copilot and adapters;
+  `trust.deniedCommands` replaces the list.
+- Deny rules for isolated Kimi workers in `.kimi-code/local.toml`.
+- Submodules are cloned into worktrees from the local copy.
+- `validate`/`dry-run` list uncommitted changes an isolated worker will not see.
+- `sharedChanges`: changes in a shared checkout are credited to the workers running at the time.
 
 ## 24 (2026-11-04)
 
