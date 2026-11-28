@@ -193,7 +193,7 @@ class RunnerTest(Fixtures):
         url = git(repo, "config", "submodule.lib.url")
         worktree = orchestrate.prepare_worktree({"cwd": str(repo), "id": "build", "seedPaths": []}, "run")
         self.assertEqual((worktree / "lib" / "lib.txt").read_text(encoding="utf-8"), "v1\n")
-        self.assertEqual(git(worktree / "lib", "remote", "get-url", "origin").strip(), str(repo / "lib"))
+        self.assertEqual(git(worktree / "lib", "remote", "get-url", "origin").strip(), str(repo.resolve() / "lib"))
         self.assertEqual(list((worktree / "docs").iterdir()), [])
         self.assertEqual(git(worktree, "status", "--short"), "")
         self.assertEqual(git(repo, "config", "submodule.lib.url"), url)
