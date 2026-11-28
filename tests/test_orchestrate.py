@@ -290,6 +290,19 @@ class RunnerTest(Fixtures):
         self.assertNotIn("seeds/a.txt", found[0])
         self.assertEqual(warnings(["seeds", "README.md", "notes.txt"]), [])
 
+    def test_dry_run_warns_read_only_claude_workers_on_the_haiku_alias(self):
+        base = {"provider": "claude", "cwd": str(self.root), "task": "Read a file."}
+        workers = [
+            {**base, "id": "alias", "mode": "read-only", "model": "haiku"},
+            {**base, "id": "full-id", "mode": "read-only", "model": "claude-haiku-5-5"},
+            {**base, "id": "writer", "mode": "write", "model": "haiku"},
+        ]
+        plan = self.write_plan("haiku", {"version": 1, "strategy": "balanced", "workers": workers})
+        code, out, err = self.call("dry-run", plan, "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        found = [item.split(":")[0] for item in json.loads(out)["warnings"] if "haiku alias as Sonnet" in item]
+        self.assertEqual(found, ["alias"])
+
     def test_dry_run_warns_every_unconfined_writer_without_isolate(self):
         workers = [
             self.worker("custom", "write", ["write", "a.txt"], "text", self.root),

@@ -5537,6 +5537,11 @@ def plan_warnings(plan: Dict[str, Any]) -> List[str]:
             warnings.append(
                 f"{name} runs on {worker['provider']}'s default model, which may be its most expensive; set a tier or a model"
             )
+        if worker["provider"] == "claude" and worker["mode"] == "read-only" and str(worker["model"] or "").lower() == "haiku":
+            warnings.append(
+                f"{name}: Claude Code bills the haiku alias as Sonnet in plan mode, which read-only workers use; "
+                "set the full model id, such as claude-haiku-5-5, to be billed as Haiku"
+            )
         if worker["mode"] == "write" and not worker["isolate"] and worker["provider"] not in CONFINED_PROVIDERS:
             cli = worker.get("adapter") or (Path(worker["command"]).stem if worker["provider"] == "custom" else worker["provider"])
             approves = (", approves every tool, gets the denied commands only in a worktree"
