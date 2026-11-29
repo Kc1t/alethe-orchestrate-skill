@@ -20,6 +20,8 @@ Fixed:
   known reading instead of `missing`.
 - Codex quota skips newer session files that hold no `rate_limits` (Codex Desktop leaves files with
   only `session_meta`) and reads the newest of the 20 latest rollouts that has a reading.
+- The hook accepted no input that started with a UTF-8 BOM, as some Windows shells send it:
+  `hook.py` and `orchestrate.py hook` silently printed nothing. Both now strip the BOM.
 
 Changed:
 
@@ -33,6 +35,13 @@ Changed:
 - Unknown effort names no longer rank as medium; adapter commands match by stem, ignoring case
   (#21).
 - Playbook `models` entries accept `efforts`; `adapters` entries are validated (#21).
+- `goal max` makes delegation the default: the lead stays direct only for one file, one obvious
+  edit or about 5 tool calls, writes one "Alethe: N units -> who does each" line, and delegates
+  every other bounded unit. Other goals and `playbooks.yaml` keep their thresholds (#18).
+- Project modes inherit the `everywhere` rules (up to the 8-rule limit) in the hook and in
+  `mode show`, without copying them into `modes.json`; expired `everywhere` modes still drop out.
+- Hook reminders print the interpreter that runs the hook, isolated (`"<sys.executable>" -I`),
+  instead of a bare `python3`, which is missing or a Store stub on many Windows installs.
 
 Added:
 
