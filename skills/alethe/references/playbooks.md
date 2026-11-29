@@ -47,7 +47,7 @@ the next plan. The page is one offline file and reads the YAML itself, so it nee
 | `profiles` | Named sets of overrides, usually `base`, `savings` and `aggressive` |
 | `pickOrder` | Which playbook to pick for which kind of task, checked top to bottom |
 | `playbooks` | The playbooks, by id |
-| `routing` | Optional; maps one delegation's kind and effort to a role, exported by the UI |
+| `routing` | Optional; maps one delegation's kind and effort to a role, exported by the UI. `basedOn`, `roles` and `rules` are the active preset; `presets` holds the others by name |
 
 ## Passive settings
 

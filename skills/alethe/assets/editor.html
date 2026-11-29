@@ -649,7 +649,39 @@ const pickRank = (key) => {
 Object.entries(DATA.playbooks ?? {})
   .sort((a, b) => pickRank(a[0]) - pickRank(b[0]))
   .forEach(([key, pb]) => { workflows[`playbook:${key}`] = { id: `playbook:${key}`, kind: 'playbook', key, pb: clone(pb), positions: {}, edited: false } })
-Object.entries(ROUTING).forEach(([key, preset]) => { workflows[`routing:${key}`] = { id: `routing:${key}`, kind: 'routing', key, ...clone(preset), positions: {}, edited: false } })
+const plainValue = (value) => (value == null || value === 'default' ? null : value)
+function routingFrom(saved) {
+  if (!saved || !Array.isArray(saved.roles) || !Array.isArray(saved.rules)) return null
+  return {
+    roles: saved.roles.filter((r) => r && typeof r === 'object').map((r) => role(String(r.name ?? ''), String(r.agent ?? 'claude'), plainValue(r.model), plainValue(r.effort), r.readOnly === true, r.fallback ?? null)),
+    rules: saved.rules.filter((r) => r && typeof r === 'object').map((r) => rule(r.when?.kinds ?? [], r.when?.efforts ?? [], String(r.role ?? ''), Array.isArray(r.onlyIf) ? r.onlyIf : [])),
+  }
+}
+function savedRouting(saved) {
+  const found = {}
+  if (!saved || typeof saved !== 'object') return found
+  Object.entries(saved.presets && typeof saved.presets === 'object' ? saved.presets : {}).forEach(([key, preset]) => {
+    const loaded = ROUTING[key] ? routingFrom(preset) : null
+    if (loaded) found[key] = loaded
+  })
+  const active = ROUTING[saved.basedOn] ? routingFrom(saved) : null
+  if (active) found[saved.basedOn] = active
+  return found
+}
+function routingOut(w) {
+  return {
+    roles: w.roles.map((r) => ordered({ name: r.name, agent: r.agent, model: r.model ?? 'default', effort: r.effort ?? 'default', readOnly: r.readOnly, fallback: r.fallback ?? undefined }, [])),
+    rules: w.rules.map((r) => ordered({ when: { kinds: r.kinds.length ? r.kinds : undefined, efforts: r.efforts.length ? r.efforts : undefined }, onlyIf: r.gates.length ? r.gates : undefined, role: r.role }, [])),
+  }
+}
+function routingData(all, activeId) {
+  const active = all[activeId]
+  const presets = {}
+  Object.values(all).filter((w) => w.kind === 'routing' && w.id !== activeId).forEach((w) => { presets[w.key] = routingOut(w) })
+  return { basedOn: active.key, ...routingOut(active), presets }
+}
+const SAVED_ROUTING = savedRouting(DATA.routing)
+Object.entries(ROUTING).forEach(([key, preset]) => { workflows[`routing:${key}`] = { id: `routing:${key}`, kind: 'routing', key, ...clone(preset), ...(SAVED_ROUTING[key] ?? {}), positions: {}, edited: false } })
 
 const params = new URLSearchParams(location.search)
 const [hashWf, hashTask, hashTokens, hashChecks, hashBudget, hashBoth, hashProfile, hashSpent] = decodeURIComponent(location.hash.slice(1)).split('/')
@@ -671,7 +703,7 @@ const state = {
   budgetRule: { warnAt: 80, whenLow: 'finish-and-report', ...clone(DATA.budget ?? {}) },
   tiers: clone(DATA.tiers ?? {}),
   globalEdited: false,
-  routingWf: 'routing:balanced',
+  routingWf: `routing:${ROUTING[DATA.routing?.basedOn] ? DATA.routing.basedOn : 'balanced'}`,
   selected: params.get('select') ? { id: params.get('select') } : null,
   info: params.has('details'),
   sketch: params.has('sketch'),
@@ -1617,7 +1649,10 @@ function facts(rows) {
 }
 function touched(global = false) {
   if (global) state.globalEdited = true
-  else wfNow().edited = true
+  else {
+    wfNow().edited = true
+    if (wfNow().kind === 'routing') state.routingWf = wfNow().id
+  }
   refresh()
 }
 
@@ -2147,7 +2182,6 @@ function ordered(obj, keys) {
   return out
 }
 function exportData() {
-  const routing = workflows[state.routingWf]
   const playbooks = {}
   Object.values(workflows).filter((w) => w.kind === 'playbook').forEach((w) => {
     playbooks[w.key] = ordered({ ...w.pb, phases: w.pb.phases.map((p) => ordered({ ...p, rules: p.rules?.length ? p.rules.map((r) => ({ if: r.if, use: r.use })) : undefined }, PHASE_KEYS)) }, PB_KEYS)
@@ -2168,11 +2202,7 @@ function exportData() {
     profiles: state.profiles,
     pickOrder: DATA.pickOrder ?? [],
     playbooks,
-    routing: {
-      basedOn: routing.key,
-      roles: routing.roles.map((r) => ordered({ name: r.name, agent: r.agent, model: r.model ?? 'default', effort: r.effort ?? 'default', readOnly: r.readOnly, fallback: r.fallback ?? undefined }, [])),
-      rules: routing.rules.map((r) => ordered({ when: { kinds: r.kinds.length ? r.kinds : undefined, efforts: r.efforts.length ? r.efforts : undefined }, onlyIf: r.gates.length ? r.gates : undefined, role: r.role }, [])),
-    },
+    routing: routingData(workflows, state.routingWf),
     sources: DATA.sources ?? [],
   }, [])
 }
@@ -2317,7 +2347,6 @@ function renderSidebar() {
       b.setAttribute('aria-current', String(w.id === state.wf))
       b.onclick = () => {
         state.wf = w.id
-        if (w.kind === 'routing') state.routingWf = w.id
         state.selected = null
         state.view = null
         state.pulse = 1

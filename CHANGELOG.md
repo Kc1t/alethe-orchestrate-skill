@@ -7,6 +7,9 @@ Alethe installs and updates the skill by that number.
 
 Fixed:
 
+- The playbooks editor keeps every routing preset: `routing.presets` holds Economy, Balanced and
+  Performance next to the active one in `basedOn`, `roles` and `rules`, and the editor loads them
+  back. Saving writes the preset last edited, not the last one viewed.
 - opencode workers wrote into the lead checkout; `PWD` is now the worker's cwd (#21).
 - Copilot answers and permission denials were lost (#21).
 
