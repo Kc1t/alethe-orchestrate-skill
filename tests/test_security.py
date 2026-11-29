@@ -25,6 +25,7 @@ class SecurityTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="security-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         previous = Path.cwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
@@ -67,10 +68,12 @@ class SecurityTest(unittest.TestCase):
             with self.subTest(trust=trust), self.assertRaises(r.PlanError):
                 r.validate_policy({"trust": trust})
 
-    def test_unsupported_read_only_providers_refused_and_auto_filtered(self):
-        for provider in ("kimi", "custom"):
-            with self.subTest(provider=provider), self.assertRaisesRegex(r.PlanError, "mode: write.*isolate: true"):
-                self.resolve(self.worker(provider))
+    def test_read_only_on_providers_without_it_is_isolated_and_auto_filtered(self):
+        for provider, extra in (("kimi", {}), ("custom", {"command": sys.executable})):
+            with self.subTest(provider=provider):
+                worker = self.resolve(self.worker(provider, **extra))["workers"][0]
+                self.assertEqual((worker["mode"], worker["isolate"], worker["verifyReadOnly"]), ("read-only", True, True))
+        self.assertFalse(self.resolve(self.worker("claude"))["workers"][0]["verifyReadOnly"])
         with mock.patch.object(r, "available_builtin_providers", return_value=["kimi", "codex"]):
             plan = self.resolve(self.worker("auto"), {"providerOrder": ["kimi", "codex"]})
         self.assertEqual(plan["workers"][0]["provider"], "codex")
@@ -179,9 +182,30 @@ class SecurityTest(unittest.TestCase):
         self.assertEqual(r.result_text_from_values([{"type": "system", "text": "internal summary"}]), "")
         self.assertEqual(r.result_text_from_values([{"type": "rate_limit_event", "text": "quota"}]), "")
 
+    def test_workers_needing_a_worktree_are_refused_outside_git(self):
+        outside = tempfile.TemporaryDirectory(prefix="no-git-")
+        self.addCleanup(outside.cleanup)
+        folder = Path(outside.name).resolve()
+        previous = Path.cwd()
+        os.chdir(folder)
+        self.addCleanup(os.chdir, previous)
+        for provider in ("agy", "kimi"):
+            with self.subTest(provider=provider), self.assertRaisesRegex(
+                    r.PlanError, f"{provider} has no read-only mode, so it runs in a git worktree.*ask the user whether to use codex"):
+                self.resolve(self.worker(provider, cwd=str(folder)), directory=folder)
+        with self.assertRaisesRegex(r.PlanError, "isolate runs it in a git worktree.*ask the user whether to drop isolate"):
+            self.resolve(self.worker("claude", cwd=str(folder), mode="write", isolate=True), directory=folder)
+        self.assertFalse(self.resolve(self.worker("claude", cwd=str(folder)), directory=folder)["workers"][0]["isolate"])
+
+    def test_agy_read_only_runs_in_a_checked_worktree(self):
+        worker = self.resolve(self.worker("agy"))["workers"][0]
+        self.assertEqual((worker["verifyReadOnly"], worker["isolate"]), (True, True))
+        self.assertFalse(r.PROVIDER_CAPABILITIES["agy"]["readOnly"])
+        self.assertFalse(self.resolve(self.worker("agy", mode="write"))["workers"][0]["verifyReadOnly"])
+
     def test_agy_denials_propagate_and_classify_permission_failure(self):
         plan = self.root / "plan.json"
-        plan.write_text(json.dumps({"version": 1, "workers": [self.worker("agy", task="emit-denied")]}))
+        plan.write_text(json.dumps({"version": 1, "workers": [self.worker("agy", task="emit-denied", mode="write")]}))
         output = io.StringIO()
         with self.fake_cli(), contextlib.redirect_stdout(output):
             code = r.run_batch(plan, self.root / "run", self.policy, None)
@@ -195,6 +219,49 @@ class SecurityTest(unittest.TestCase):
         stdout.write_text(json.dumps({"type": "result", "is_error": True, "result": "", "denied_actions": ["shell"]}))
         status, text, _, error = r.classify_result("agy", "json", stdout, result, 0, False)
         self.assertEqual(r.classify_failure(status, error, self.root / "missing-stderr", text, False)[0], "permission_denied")
+
+    def test_the_runner_starts_each_worker_with_its_cwd_as_pwd(self):
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps({"version": 1, "workers": [self.worker("agy", mode="write")]}))
+        output = io.StringIO()
+        with self.fake_cli(), contextlib.redirect_stdout(output), mock.patch.object(r, "start_process", wraps=r.start_process) as start:
+            r.run_batch(plan, self.root / "run", self.policy, None)
+        self.assertEqual(start.call_count, 1)
+        env = start.call_args.args[5]
+        self.assertEqual(env["PWD"], str(self.root))
+
+    def test_opencode_gets_its_rules_and_reports_denials_session_and_summed_tokens(self):
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps({"version": 1, "workers": [self.worker("opencode", mode="write")]}))
+        output = io.StringIO()
+        with self.fake_cli(), contextlib.redirect_stdout(output):
+            r.run_batch(plan, self.root / "run", self.policy, None)
+        worker = json.loads(output.getvalue())["workers"][0]
+        self.assertEqual(worker["permissionDenials"], ["shell: sudo -n true"])
+        self.assertEqual(worker["sessionId"], "ses_fake")
+        metrics = worker["metrics"]
+        self.assertEqual(metrics["usage"], {"inputTokens": 200, "cacheReadTokens": 800, "cacheWriteTokens": 0, "outputTokens": 50})
+        self.assertAlmostEqual(metrics["totalCostUsd"], 0.02)
+        result = Path(worker["resultPath"]).read_text(encoding="utf-8")
+        self.assertIn('"external_directory": "deny"', result)
+        self.assertIn('"sudo *": "deny"', result)
+        self.assertFalse(self.resolve(self.worker("opencode", mode="write"))["workers"][0]["verifyReadOnly"])
+        self.assertEqual(self.resolve(self.worker("opencode"))["workers"][0]["verifyReadOnly"], True)
+
+    def test_copilot_reports_denials_session_premium_requests_and_its_answer(self):
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps({"version": 1, "workers": [self.worker("copilot", mode="write")]}))
+        output = io.StringIO()
+        with self.fake_cli(), contextlib.redirect_stdout(output):
+            r.run_batch(plan, self.root / "run", self.policy, None)
+        worker = json.loads(output.getvalue())["workers"][0]
+        self.assertEqual(worker["permissionDenials"], ["bash: sudo -n true"])
+        self.assertEqual(worker["sessionId"], "ses_copilot")
+        self.assertEqual(worker["metrics"], {"premiumRequests": 1})
+        result = Path(worker["resultPath"]).read_text(encoding="utf-8")
+        self.assertIn("--excluded-tools task", result)
+        self.assertIn("--deny-tool shell(sudo)", result)
+        self.assertTrue(self.resolve(self.worker("copilot"))["workers"][0]["verifyReadOnly"])
 
     def test_environment_filters_secrets_and_keeps_provider_auth_and_user_allowlist(self):
         secrets = {"GITHUB_TOKEN": "github", "AWS_SECRET": "aws", "db_password": "db", "AWS_CREDENTIALS": "aws",
