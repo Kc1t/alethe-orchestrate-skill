@@ -90,11 +90,26 @@ para impedir a execução do script, desinstale o plugin.
 ## Segurança dos workers
 
 Os workers recebem a autenticação do próprio provedor; variáveis com segredos de outros serviços
-são removidas. O runner exige suporte real a somente leitura, limita os diretórios de trabalho e
-arquivos de tarefa e verifica caminhos de worktrees, argumentos inseguros e a identidade dos
-processos. As chamadas internas ao git desativam hooks e fsmonitor. As exceções ficam no bloco
-`trust` da política salva (`allowUnsafe`, `cwdRoots`, `workerEnv`), alterado somente a seu pedido
-explícito; um plano não pode conceder essas permissões.
+são removidas. O runner limita os diretórios de trabalho e arquivos de tarefa e verifica caminhos
+de worktrees, argumentos inseguros e a identidade dos processos. As chamadas internas ao git
+desativam hooks e fsmonitor. As exceções ficam no bloco `trust` da política salva (`allowUnsafe`,
+`cwdRoots`, `workerEnv`, `deniedCommands`), alterado somente a seu pedido explícito; um plano não
+pode conceder essas permissões.
+
+- **Comandos negados:** todo worker tem negados comandos de shell destrutivos como `sudo`, `rm`,
+  `dd` e `git push/commit/reset/checkout/clean`, escolhidos por plataforma e escritos na sintaxe de
+  regras de cada CLI. `trust.deniedCommands` substitui a lista. Workers Claude de escrita podem
+  rodar qualquer outro comando de shell, para executar as próprias verificações.
+- **Só leitura conferido:** Agy, Kimi, OpenCode, Copilot e CLIs customizadas não garantem só leitura, então seus
+  workers só leitura rodam numa worktree descartável e o git status confirma depois que nada foi
+  escrito.
+- **Guarda do checkout:** só o Codex fica confinado à sua worktree. Quando workers isolados de
+  outras CLIs rodam, cada checkout de origem e seus submódulos são comparados antes e depois da
+  wave, e o relatório lista qualquer mudança para você revisar. Escritores que dividem um checkout
+  recebem o crédito das mudanças feitas enquanto rodavam.
+- **Worktrees completas:** as worktrees recebem os submódulos do líder a partir da cópia local, sem
+  rede. `validate` e `dry-run` listam mudanças não commitadas que um worker isolado não vai ver,
+  avisam sobre escritores não confinados sem `isolate` e recusam uma worktree numa pasta fora do git.
 
 `/alethe clean` lista pastas concluídas há mais de 14 dias. Use `clean --older-than DIAS --yes`
 para apagar as elegíveis; sessões atuais, trabalho pendente e worktrees abertas são preservados.
@@ -174,18 +189,23 @@ O playbook é um ponto de partida. `skip`, `add`, `switch` e `freeform` mudam el
 |:-:|---|---|---|:-:|---|
 | <img src="./docs/assets/agents/claude-code.png" width="28" height="28" alt=""><br>**Claude Code** | `claude` | permission mode `plan` | `acceptEdits` | ✓ | Tokens e custo |
 | <img src="./docs/assets/agents/codex.png" width="28" height="28" alt=""><br>**Codex** | `codex` | sandbox `read-only` | sandbox `workspace-write` | ✓ | Tokens |
-| <img src="./docs/assets/agents/antigravity.png" width="28" height="28" alt=""><br>**Antigravity** | `agy` | modo `plan` | modo `accept-edits` | ✓ | Tokens |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/agents/kimi-dark.svg"><img src="./docs/assets/agents/kimi-light.svg" width="28" height="28" alt=""></picture><br>**Kimi Code** | `kimi` | Contrato, conferido depois | Modo prompt, na própria worktree | ✓ | Nada |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/agents/shell-dark.svg"><img src="./docs/assets/agents/shell-light.svg" width="28" height="28" alt=""></picture><br>**Qualquer outra CLI** | o seu adapter | Contrato, conferido depois | A flag de escrita mais restrita dela | | O que a saída trouxer |
+| <img src="./docs/assets/agents/antigravity.png" width="28" height="28" alt=""><br>**Antigravity** | `agy` | modo `plan`, numa worktree conferida | modo `accept-edits` | ✓ | Tokens |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/agents/kimi-dark.svg"><img src="./docs/assets/agents/kimi-light.svg" width="28" height="28" alt=""></picture><br>**Kimi Code** | `kimi` | Worktree conferida | Modo prompt, com regras de negação na própria worktree | ✓ | Nada |
+| <img src="./docs/assets/agents/opencode.svg" width="28" height="28" alt=""><br>**OpenCode** | `opencode` | Worktree conferida | Regras de negação da sessão | ✓ | Tokens e custo |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/agents/copilot-dark.png"><img src="./docs/assets/agents/copilot-light.png" width="28" height="28" alt=""></picture><br>**Copilot CLI** | `copilot` | Worktree conferida | Regras de negação de ferramentas | ✓ | Pedidos premium |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/agents/shell-dark.svg"><img src="./docs/assets/agents/shell-light.svg" width="28" height="28" alt=""></picture><br>**Qualquer outra CLI** | o seu adapter | Worktree conferida | A flag de escrita mais restrita dela | | O que a saída trouxer |
 
-Qualquer outra CLI com modo não interativo, como Kiro, Copilot CLI ou Gemini CLI, roda como worker customizado.
+Qualquer outra CLI com modo não interativo, como Kiro ou Gemini CLI, roda como worker customizado.
+`/alethe setup` a registra em `adapters` nos seus playbooks, e um worker a nomeia direto, como
+`provider: "kiro"`, para que os modelos e esforços dos seus tiers cheguem a ela pelas flags do
+adapter. Um esforço que a CLI ou o modelo não aceita nunca é descartado em silêncio: o líder pergunta antes.
 
 ## Por Que É Diferente
 
 - **Gasto real, nunca estimado:** tokens e custo como cada CLI informou, separados entre resultados usados e descartados.
 - **Limites aplicados:** orçamento por wave e por orquestração, teto de custo nos workers Claude, sem subagentes.
 - **Nunca deixa a cota estourar:** lê o uso do Claude e do Codex antes de cada wave, não inicia workers passada a linha de parada e te pergunta, com opções, antes de gastar além dela.
-- **Workers enxutos e conferidos:** sem servidores MCP nos workers Codex e Claude, e o git pega um worker só leitura que escreveu.
+- **Workers enxutos e conferidos:** sem servidores MCP nos workers Codex e Claude, comandos destrutivos negados, e o git pega um worker só leitura que escreveu ou um isolado que escreveu fora da sua worktree.
 - **Fácil de auditar:** só a biblioteca padrão do Python, sem shell, sem rede, sem scripts de instalação.
 
 <p align="center">
