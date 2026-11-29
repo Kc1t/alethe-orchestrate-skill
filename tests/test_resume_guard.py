@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -68,7 +69,9 @@ class ResumeRunTest(unittest.TestCase):
     def run_worker(self, provider, resume=None, budget=None):
         self.count += 1
         worker_id = f"w{self.count}"
-        worker = {"id": worker_id, "provider": provider, "mode": "read-only", "cwd": str(self.work),
+        # Read-only Agy runs in its own worktree, which resume refuses; only a writer can be resumed.
+        mode = "write" if provider == "agy" else "read-only"
+        worker = {"id": worker_id, "provider": provider, "mode": mode, "cwd": str(self.work),
                   "why": "test", "task": "Say done.", "timeoutSeconds": 60}
         if resume:
             worker["resume"] = resume
@@ -94,6 +97,19 @@ class ResumeRunTest(unittest.TestCase):
         self.assertIn("agy-new-session", lost["error"])
         report = runner.build_report(sorted(p.parent for p in self.folder.glob("*/state.json")))
         self.assertEqual(report["totals"]["statuses"].get("failed"), 1)
+
+    def test_read_only_agy_cannot_be_resumed_because_it_runs_in_a_worktree(self):
+        git = ["git", "-C", str(self.work), "-c", "user.name=Test", "-c", "user.email=test@example.com"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+        worker = {"id": "ro", "provider": "agy", "mode": "read-only", "cwd": str(self.work),
+                  "task": "Say done.", "resume": "agy-sess-1"}
+        path = self.root / "plan-ro.json"
+        path.write_text(json.dumps({"version": 1, "workers": [worker]}), encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
+            code = runner.main(["validate", str(path)])
+        self.assertNotEqual(code, 0)
+        self.assertIn("cannot combine resume with isolate", err.getvalue())
 
     def test_agy_that_keeps_the_session_still_succeeds(self):
         first, _ = self.run_worker("agy")

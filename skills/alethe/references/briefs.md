@@ -57,7 +57,8 @@ instead of launching a new one with a longer brief:
 
 Resume does not pay when the answer is long (measured break-even near 20 thousand characters, about 6 thousand
 tokens), because the answer is written to the session cache at the same price a new worker pays for it. A
-resumed worker cannot use `isolate`; a writer that was isolated can be resumed with `cwd` set to its worktree
+resumed worker cannot use `isolate`, so read-only workers that run in a disposable worktree (Agy, Kimi, OpenCode,
+Copilot) cannot be resumed; a writer that was isolated can be resumed with `cwd` set to its worktree
 and `isolate: false`. Providers report the cost of a resumed worker as a running total of the whole
 conversation; the report subtracts the earlier turns of the same session.
 

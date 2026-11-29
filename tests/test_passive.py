@@ -222,6 +222,21 @@ class PassiveTest(unittest.TestCase):
             full.assert_called_once()
         self.assertEqual(json.loads(expected)["hookSpecificOutput"]["hookEventName"], "PostToolUse")
 
+    def test_hook_entry_accepts_a_utf8_bom_on_stdin(self):
+        payload = json.dumps({"cwd": str(self.project), "session_id": "bom", "transcript_path": str(self.transcript),
+                              "hook_event_name": "UserPromptSubmit"})
+        with mock.patch.object(h.time, "time", return_value=self.now), mock.patch.object(
+            h, "full_hook_output", side_effect=lambda text: r.hook_output(text)
+        ) as full:
+            self.assertNotEqual(h.hook_output("\ufeff" + payload), "")
+            self.assertTrue(full.call_args.args[0].startswith("{"))
+        stream = io.TextIOWrapper(io.BytesIO(b"\xef\xbb\xbf" + payload.encode("utf-8")), encoding="utf-8")
+        with mock.patch.object(r.sys, "stdin", stream):
+            self.assertEqual(json.loads(r.hook_stdin())["session_id"], "bom")
+        with mock.patch.object(r.sys, "stdin", io.StringIO("\ufeff" + payload)):
+            self.assertEqual(json.loads(r.hook_stdin())["session_id"], "bom")
+        self.assertIn(r.runner_command(), r.passive_brief(r.PASSIVE_DEFAULTS))
+
     def test_hook_entry_prompts_still_check_spend_immediately(self):
         self.hook()
         self.append(self.response(input_tokens=2000000))
@@ -645,6 +660,16 @@ class PassiveTest(unittest.TestCase):
         self.now += 61
         self.assertIn("5h unknown", self.hook())
         self.assertEqual(self.hook(), "")
+
+    def test_codex_monthly_only_reading_has_room_to_spare(self):
+        now = dt.datetime.fromtimestamp(self.now, dt.timezone.utc)
+        r.save_usage(self.policy, {"provider": "codex", "observedAt": now.isoformat(), "source": "fixture",
+            "windows": {"month": {"usedPercent": 2, "resetsAt": (now + dt.timedelta(days=20)).isoformat()}}})
+        usage = r.usage_payload(self.policy, refresh=False, now=now)
+        text = r.passive_quota_text(usage, r.load_prices(self.policy), dict(r.PASSIVE_DEFAULTS))
+        self.assertRegex(text, r"Codex month 2% \(resets \w{3} \w{3} \d\d \d\d:\d\d\): room to spare, hand it bounded units\.")
+        self.assertNotIn("Codex 5h unknown", text)
+        self.assertIn("Claude 5h unknown, week unknown", text)
 
     def test_new_low_saved_provider_is_reported_without_codex_scan(self):
         self.hook()
