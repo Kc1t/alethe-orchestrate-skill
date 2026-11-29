@@ -153,6 +153,51 @@ console.log(JSON.stringify(traceSection({ nodes: [node], sim: { reached: new Set
         self.assertFalse(self.policy.with_name(runner.EDITOR_FILE).exists())
 
     @unittest.skipUnless(NODE, "node is not installed")
+    def test_page_keeps_every_saved_routing_preset(self):
+        page = TEMPLATE.read_text(encoding="utf-8")
+        presets = (page[page.index("const role = (name"):page.index("const workflows = {}")]
+                   + page[page.index("const plainValue"):page.index("const SAVED_ROUTING")])
+        ordered = page[page.index("function ordered(obj, keys)"):page.index("function exportData()")]
+        saved = {
+            "basedOn": "performance",
+            "roles": [{"name": "builder", "agent": "claude", "model": "sonnet", "effort": "medium", "readOnly": False}],
+            "rules": [{"when": {}, "role": "builder"}],
+            "presets": {
+                "economy": {
+                    "roles": [{"name": "handyman", "agent": "opencode", "model": "opencode-go/glm-5.3",
+                               "effort": "default", "readOnly": True}],
+                    "rules": [{"when": {"efforts": ["light"]}, "onlyIf": [{"agent": "claude", "window": "opus", "below": 50}],
+                               "role": "handyman"}],
+                },
+                "unknown": {"roles": [], "rules": []},
+            },
+        }
+        script = self.root / "routing.js"
+        script.write_text(presets + ordered + r'''
+const saved = JSON.parse(require('fs').readFileSync(0, 'utf8'))
+const found = savedRouting(saved)
+const routes = {}
+Object.entries(ROUTING).forEach(([key, preset]) => {
+  routes[`routing:${key}`] = { id: `routing:${key}`, kind: 'routing', key, ...clone(preset), ...(found[key] ?? {}) }
+})
+process.stdout.write(JSON.stringify({ found: Object.keys(found).sort(), out: routingData(routes, 'routing:performance'),
+  legacy: Object.keys(savedRouting({ basedOn: 'economy', roles: [], rules: [] })) }))
+''', encoding="utf-8")
+        completed = subprocess.run([NODE, str(script)], input=json.dumps(saved), capture_output=True, text=True,
+                                   encoding="utf-8", check=True)
+        result = json.loads(completed.stdout)
+        self.assertEqual(result["found"], ["economy", "performance"])
+        self.assertEqual(result["legacy"], ["economy"])
+        out = result["out"]
+        self.assertEqual(out["basedOn"], "performance")
+        self.assertEqual(out["roles"], saved["roles"])
+        self.assertEqual(out["rules"], saved["rules"])
+        self.assertEqual(sorted(out["presets"]), ["balanced", "economy"])
+        self.assertEqual(out["presets"]["economy"]["roles"], saved["presets"]["economy"]["roles"])
+        self.assertEqual(out["presets"]["economy"]["rules"], saved["presets"]["economy"]["rules"])
+        self.assertTrue(out["presets"]["balanced"]["roles"])
+
+    @unittest.skipUnless(NODE, "node is not installed")
     def test_page_reads_yaml_like_the_runner(self):
         page = TEMPLATE.read_text(encoding="utf-8")
         reader = page[page.index("const YAML_MAX_DEPTH"):page.index("function loadPlaybooks()")]

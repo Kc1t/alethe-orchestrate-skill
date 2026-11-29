@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -105,6 +106,7 @@ class PlaybookSettingsTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         # Resolve so Windows 8.3 short names (RUNNER~1) match the long paths the runner reports.
         self.root = Path(self.temporary.name).resolve()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         previous_cwd = Path.cwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous_cwd)
@@ -220,6 +222,191 @@ class PlaybookSettingsTest(unittest.TestCase):
                         warnings,
                     )
         self.assertFalse(runner.plan_warnings(self.resolve(self.plan())))
+
+    def write_adapter_playbooks(self, adapter_extra="    modelFlag: --model\n"):
+        adapter = (
+            "adapters:\n  kiro:\n    command: kiro-cli\n    args:\n      - chat\n      - --no-interactive\n"
+            "    promptTransport: argument\n    outputFormat: text\n" + adapter_extra
+        )
+        text = self.bundled.replace("providers: [claude, codex]", "providers: [claude, codex, kiro]")
+        text = text.replace("tiers:\n", adapter + "tiers:\n", 1).replace(
+            "    claude: { model: sonnet, effort: medium }\n",
+            "    claude: { model: sonnet, effort: medium }\n    kiro: { model: kiro-fast }\n", 1)
+        self.write_playbooks(text)
+
+    def test_adapter_provider_builds_a_custom_worker_from_the_playbooks_entry(self):
+        self.write_adapter_playbooks()
+        worker = self.resolve(self.plan("kiro", mode="write", isolate=True))["workers"][0]
+        self.assertEqual((worker["provider"], worker["adapter"], worker["command"]), ("custom", "kiro", "kiro-cli"))
+        self.assertEqual((worker["model"], worker["effort"]), ("kiro-fast", None))
+        with mock.patch.object(runner, "resolve_executable", side_effect=lambda name: name):
+            argv, stdin_prompt, output_format, _ = runner.build_invocation(
+                worker, self.root, self.root, {}, None, 30)
+        self.assertEqual(argv[:5], ["kiro-cli", "chat", "--model", "kiro-fast", "--no-interactive"])
+        self.assertEqual(argv[-1], worker["task"])
+        self.assertEqual((stdin_prompt, output_format), (False, "text"))
+        self.write_adapter_playbooks(adapter_extra="    modelFlag: --model\n    effortFlag: --effort\n")
+        self.write_playbooks(self.playbooks.read_text(encoding="utf-8").replace("      - --no-interactive\n", "      - -p\n", 1))
+        worker = self.resolve(self.plan("kiro", mode="write", isolate=True, effort="high"))["workers"][0]
+        with mock.patch.object(runner, "resolve_executable", side_effect=lambda name: name):
+            argv = runner.build_invocation(worker, self.root, self.root, {}, None, 30)[0]
+        self.assertEqual(argv[:-1], ["kiro-cli", "chat", "--model", "kiro-fast", "--effort", "high", "-p"])
+        code, output, errors = self.call("scaffold", "parallel", "--workers", "2", "--provider", "kiro")
+        self.assertEqual(code, 0, errors)
+        self.assertEqual({entry["provider"] for entry in json.loads(output)["workers"]}, {"kiro"})
+
+    def test_adapter_deny_args_repeat_per_denied_command_before_the_prompt_flag(self):
+        self.write_adapter_playbooks(adapter_extra=(
+            "    modelFlag: --model\n    promptFlag: --task\n"
+            "    denyArgs:\n      - --deny-tool\n      - shell({command})\n"))
+        policy = {"trust": {"allowUnsafe": False, "cwdRoots": [], "workerEnv": [], "deniedCommands": ["sudo", "curl"]}}
+        worker = self.resolve(self.plan("kiro", mode="write", isolate=True), policy)["workers"][0]
+        with mock.patch.object(runner, "resolve_executable", side_effect=lambda name: name):
+            argv = runner.build_invocation(worker, self.root, self.root, {}, None, 30)[0]
+        self.assertEqual(argv, [
+            "kiro-cli", "chat", "--no-interactive", "--model", "kiro-fast",
+            "--deny-tool", "shell(sudo)", "--deny-tool", "shell(curl)", "--task", worker["task"],
+        ])
+
+    def test_adapter_provider_refuses_hand_set_fields_and_missing_flags_and_checks_read_only(self):
+        self.write_adapter_playbooks()
+        with self.assertRaisesRegex(runner.PlanError, "takes command from adapters.kiro"):
+            self.resolve(self.plan("kiro", mode="write", command="other"))
+        self.assertTrue(self.resolve(self.plan("kiro"))["workers"][0]["verifyReadOnly"])
+        self.assertEqual(self.resolve(self.plan("kiro", mode="write", effort="high"))["decisions"][0]["reason"],
+                         "adapters.kiro has no effortFlag")
+        self.write_adapter_playbooks(adapter_extra="")
+        with self.assertRaisesRegex(runner.PlanError, "has no modelFlag"):
+            self.resolve(self.plan("kiro", mode="write"))
+        with self.assertRaisesRegex(runner.PlanError, "unsupported provider gemini"):
+            self.resolve(self.plan("gemini", mode="write"))
+
+    def test_an_effort_the_provider_cannot_take_becomes_a_decision_that_run_refuses(self):
+        self.write_adapter_playbooks()
+        raw = self.plan("kiro", mode="write", isolate=True, effort="high")
+        decision = self.resolve(raw)["decisions"][0]
+        self.assertEqual((decision["worker"], decision["provider"], decision["effort"]), ("build", "kiro", "high"))
+        self.assertEqual(decision["options"]["effort"], [])
+        self.assertEqual(decision["default"], {"effort": None})
+        self.assertEqual(decision["askSeconds"], 120)
+        self.assertEqual([item["provider"] for item in decision["options"]["provider"]], ["claude", "codex"])
+        path = self.root / "plan.json"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        code, output, errors = self.call("dry-run", path, "--policy", self.policy)
+        self.assertEqual(code, 0, errors)
+        preview = json.loads(output)
+        self.assertEqual(preview["decisions"][0]["worker"], "build")
+        self.assertTrue(any("run refuses this plan" in warning for warning in preview["warnings"]))
+        code, _, errors = self.call("run", path, "--policy", self.policy, "--run-dir", self.root / "run")
+        self.assertEqual(code, 2)
+        self.assertIn("Ask the user to change the provider, effort or model", errors)
+        self.assertIn("after 120 seconds", errors)
+        self.assertEqual(self.resolve(self.plan("kiro", mode="write", effort=None))["decisions"], [])
+
+    def test_model_effort_lists_drive_options_and_the_closest_default(self):
+        self.write_adapter_playbooks(adapter_extra="    modelFlag: --model\n    effortFlag: --effort\n")
+        self.write_playbooks(self.playbooks.read_text(encoding="utf-8").replace("tiers:\n", (
+            "models:\n  kiro:\n    - { id: kiro-fast, efforts: [low, medium] }\n"
+            "    - { id: kiro-max, efforts: [low, medium, high] }\n  codex:\n    - { id: gpt-x, efforts: [] }\n"
+            "tiers:\n"), 1))
+        self.assertTrue(runner.playbook_doctor(self.policy)["valid"])
+        decision = self.resolve(self.plan("kiro", mode="write", effort="high"))["decisions"][0]
+        self.assertEqual(decision["reason"], "kiro kiro-fast takes low and medium")
+        self.assertEqual(decision["options"]["model"], ["kiro-max"])
+        self.assertEqual(decision["default"], {"effort": "medium"})
+        self.assertEqual(decision["options"]["provider"][0], {"provider": "claude", "model": "sonnet", "verified": False})
+        self.assertEqual(self.resolve(self.plan("kiro", mode="write", effort="medium"))["decisions"], [])
+        self.assertEqual(self.resolve(self.plan("kiro", mode="write", model="kiro-max", effort="high"))["decisions"], [])
+        self.assertEqual(self.resolve(self.plan("claude", effort="high"))["decisions"], [])
+        self.assertEqual(runner.closest_effort("medium", ["low", "high"]), "high")
+        self.assertEqual(runner.closest_effort("xhigh", ["none", "low"]), "low")
+        self.assertIsNone(runner.closest_effort("high", []))
+        self.assertIsNone(runner.closest_effort("flash-low", ["low", "high"]))
+        self.assertIsNone(runner.closest_effort("high", ["turbo"]))
+        self.assertEqual(runner.closest_effort("high", ["turbo", "medium"]), "medium")
+
+    def test_a_null_effort_drops_the_tier_effort_and_bad_effort_lists_are_refused(self):
+        worker = self.resolve(self.plan(effort=None))["workers"][0]
+        self.assertEqual((worker["model"], worker["effort"]), ("sonnet", None))
+        self.write_playbooks(self.bundled.replace("tiers:\n", "models:\n  claude:\n    - { id: sonnet, efforts: high }\ntiers:\n", 1))
+        doctor = runner.playbook_doctor(self.policy)
+        self.assertFalse(doctor["valid"])
+        self.assertIn("models.claude.sonnet.efforts must list the effort names", doctor["error"])
+
+    def test_adapter_entries_are_validated_with_lines(self):
+        for before, after, message in (
+            ("    outputFormat: text\n", "    outputFormat: yaml\n", "adapters.kiro.outputFormat must be one of"),
+            ("    command: kiro-cli\n", "", "adapters.kiro.command must be a non-empty string"),
+            ("    modelFlag: --model\n", "    modelFlag: model\n", "adapters.kiro.modelFlag must be a flag"),
+            ("  kiro:\n    command", "  claude:\n    command", "adapters.claude names a built-in provider"),
+        ):
+            with self.subTest(message=message):
+                self.write_adapter_playbooks()
+                self.write_playbooks(self.playbooks.read_text(encoding="utf-8").replace(before, after, 1))
+                errors = runner.playbook_doctor(self.policy)
+                self.assertFalse(errors["valid"])
+                self.assertRegex(errors["error"], r"line \d+: " + message)
+
+    def test_prompt_flag_goes_last_and_needs_an_argument_prompt(self):
+        self.write_adapter_playbooks(adapter_extra="    modelFlag: --model\n    effortFlag: --effort\n    promptFlag: -p\n")
+        self.write_playbooks(self.playbooks.read_text(encoding="utf-8").replace(
+            "      - --no-interactive\n", "      - --no-auto-update\n", 1))
+        worker = self.resolve(self.plan("kiro", mode="write", isolate=True, effort="high"))["workers"][0]
+        with mock.patch.object(runner, "resolve_executable", side_effect=lambda name: name):
+            argv = runner.build_invocation(worker, self.root, self.root, {}, None, 30)[0]
+        self.assertEqual(argv[:-1], ["kiro-cli", "chat", "--no-auto-update", "--model", "kiro-fast", "--effort", "high", "-p"])
+        self.assertEqual(argv[-1], worker["task"])
+        self.write_playbooks(self.playbooks.read_text(encoding="utf-8").replace(
+            "    promptTransport: argument\n", "    promptTransport: stdin\n", 1))
+        errors = runner.playbook_doctor(self.policy)
+        self.assertFalse(errors["valid"])
+        self.assertRegex(errors["error"], r"line \d+: adapters.kiro.promptFlag needs promptTransport: argument")
+
+    def test_effort_support_is_a_provider_capability(self):
+        self.assertEqual({name for name, flags in runner.PROVIDER_CAPABILITIES.items() if not flags["effort"]}, {"kimi"})
+        self.assertEqual(runner.provider_efforts({}, "kimi", None), ([], "kimi takes no effort"))
+        self.assertEqual(runner.provider_efforts({}, "claude", "sonnet"), (None, ""))
+        self.assertEqual(runner.provider_efforts({}, "opencode", None)[0], [])
+        self.assertEqual(runner.provider_efforts({}, "opencode", "opencode-go/glm-5.3"), (None, ""))
+
+    def test_workers_off_the_phase_provider_are_warned_in_validate_and_dry_run(self):
+        self.write_adapter_playbooks()
+        raw = {**self.plan("claude", mode="write", isolate=True), "playbook": "complete", "phase": "review-retry"}
+        raw["workers"].append({**raw["workers"][0], "id": "match", "provider": "codex"})
+        path = self.root / "plan.json"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        expected = ("build runs on claude, but phase complete/review names codex; "
+                    "use that provider, or say in the worker's why what made you switch")
+        for command in ("validate", "dry-run"):
+            with self.subTest(command=command):
+                code, output, errors = self.call(command, path, "--policy", self.policy)
+                self.assertEqual(code, 0, errors)
+                warnings = json.loads(output)["warnings"]
+                self.assertIn(expected, warnings)
+                self.assertFalse([warning for warning in warnings if warning.startswith("match runs on") and "but phase" in warning])
+        for playbook, phase in (("complete", "plan"), ("complete", "fix"), ("missing", "review"), (None, None)):
+            with self.subTest(playbook=playbook, phase=phase):
+                plan = {**self.plan("claude", mode="write", isolate=True), "playbook": playbook, "phase": phase}
+                self.assertEqual(self.resolve(plan)["phaseWarnings"], [])
+
+    def test_phase_check_reads_rule_providers_retries_and_hand_built_adapter_commands(self):
+        self.write_adapter_playbooks()
+        self.write_playbooks(self.playbooks.read_text(encoding="utf-8").replace(
+            "        provider: codex\n        readOnly: true", "        provider: kiro\n        readOnly: true", 1))
+        hand_built = self.plan("custom", mode="write", isolate=True, command="/opt/bin/kiro-cli")
+        self.assertEqual(self.resolve({**hand_built, "playbook": "complete", "phase": "review"})["phaseWarnings"], [])
+        windows_built = self.plan("custom", mode="write", isolate=True, command="C:\\Tools\\KIRO-CLI.cmd")
+        self.assertEqual(self.resolve({**windows_built, "playbook": "complete", "phase": "review"})["phaseWarnings"], [])
+        self.assertEqual(runner.command_name("C:\\Tools\\KIRO-CLI.cmd"), runner.command_name("/opt/bin/kiro-cli"))
+        settings = {"playbooks": {"book": {"phases": [
+            {"id": "build", "provider": "kiro", "rules": [{"if": "kiro-low", "use": {"provider": "codex"}}]},
+            {"id": "build-final", "provider": "claude"},
+            {"id": "plan", "who": "lead", "provider": "claude"},
+        ]}}}
+        self.assertEqual(runner.phase_providers(settings, "book", "build-2")["providers"], ["kiro", "codex"])
+        self.assertEqual(runner.phase_providers(settings, "book", "build-final-retry")["phase"], "book/build-final")
+        self.assertIsNone(runner.phase_providers(settings, "book", "plan"))
+        self.assertIsNone(runner.phase_providers(settings, "book", "builder"))
 
     def test_invalid_user_copy_is_refused_before_validate_dry_run_or_run(self):
         self.write_playbooks(self.bundled.replace("who: lead", "who: robot", 1))
