@@ -151,6 +151,104 @@ class Fixtures(unittest.TestCase):
 
 
 class RunnerTest(Fixtures):
+    def test_checkout_guard_flags_a_worker_that_writes_outside_its_worktree(self):
+        repo = self.make_repo()
+        library = self.root / "library"
+        library.mkdir()
+        git(library, "init", "-q")
+        (library / "lib.txt").write_text("v1\n", encoding="utf-8")
+        git(library, "add", "lib.txt")
+        git(library, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "lib")
+        git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "lib")
+        git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "add lib")
+        plan = self.write_plan("leak", {"version": 1, "strategy": "parallel", "workers": [
+            self.worker("stays", "write", ["write", "inside.txt"], "text", repo, isolate=True),
+            self.worker("leaks", "write", ["write", str(repo / "lib" / "lib.txt")], "text", repo, isolate=True),
+        ]})
+        code, out, err = self.call("run", plan, "--run-dir", self.root / "run", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        guard = json.loads(out)["checkoutGuard"]
+        self.assertEqual(guard["status"], "changed")
+        self.assertEqual(guard["roots"][0]["root"], str(repo.resolve()))
+        self.assertEqual(guard["roots"][0]["workers"], ["stays", "leaks"])
+        self.assertIn("lib/lib.txt", guard["roots"][0]["changed"])
+        self.assertIn("git status and git diff", guard["required"])
+        report = orchestrate.build_report([self.root / "run"])
+        self.assertEqual(report["followUps"]["checkouts"][0]["status"], "changed")
+        self.assertIn("Check with git status/diff", orchestrate.render_status(report))
+        self.assertIn("with git status and git diff before integrating", orchestrate.render_markdown(report))
+
+    def test_worktree_checks_out_submodules_from_the_local_copies(self):
+        repo = self.make_repo()
+        for name in ("lib", "docs"):
+            source = self.root / f"source-{name}"
+            source.mkdir()
+            git(source, "init", "-q")
+            (source / f"{name}.txt").write_text("v1\n", encoding="utf-8")
+            git(source, "add", f"{name}.txt")
+            git(source, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", name)
+            git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), name)
+        git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "add submodules")
+        git(repo, "submodule", "deinit", "-q", "docs")
+        url = git(repo, "config", "submodule.lib.url")
+        worktree = orchestrate.prepare_worktree({"cwd": str(repo), "id": "build", "seedPaths": []}, "run")
+        self.assertEqual((worktree / "lib" / "lib.txt").read_text(encoding="utf-8"), "v1\n")
+        self.assertEqual(git(worktree / "lib", "remote", "get-url", "origin").strip(), str(repo.resolve() / "lib"))
+        self.assertEqual(list((worktree / "docs").iterdir()), [])
+        self.assertEqual(git(worktree, "status", "--short"), "")
+        self.assertEqual(git(repo, "config", "submodule.lib.url"), url)
+
+    def test_changes_in_a_shared_checkout_are_credited_by_who_was_running(self):
+        clean, a_file, both, end = {}, {"a.txt": "1"}, {"a.txt": "1", "b.txt": "2"}, {"a.txt": "1", "b.txt": "2", "c.txt": "3"}
+        events = [(clean, {"a": "write"}), (a_file, {"a": "write", "b": "write"}),
+                  (both, {"a": "write"}), (end, {})]
+        self.assertEqual(orchestrate.attribute_changes(events, "a"),
+                         {"own": ["a.txt", "c.txt"], "shared": {"b.txt": ["b"]}})
+        self.assertEqual(orchestrate.attribute_changes(events[1:3], "b"), {"own": [], "shared": {"b.txt": ["a"]}})
+        beside_writer = [(clean, {"r": "read-only", "w": "write"}), (a_file, {"r": "read-only"})]
+        self.assertEqual(orchestrate.attribute_changes(beside_writer, "r"), {"own": [], "shared": {}})
+        readers = [(clean, {"r1": "read-only", "r2": "read-only"}), (a_file, {"r1": "read-only"})]
+        self.assertEqual(orchestrate.attribute_changes(readers, "r1"), {"own": [], "shared": {"a.txt": ["r2"]}})
+        self.assertEqual(orchestrate.attribute_changes([(clean, {"r1": "read-only"}), (a_file, {})], "r1"),
+                         {"own": ["a.txt"], "shared": {}})
+        self.assertIsNone(orchestrate.attribute_changes([(None, {"a": "write"}), (a_file, {})], "a"))
+
+    def test_two_writers_in_one_checkout_keep_their_files_accounted_for(self):
+        repo = self.make_repo()
+        plan = self.write_plan("shared", {"version": 1, "strategy": "balanced", "workers": [
+            self.worker("first", "write", ["write", str(repo / "first.txt")], "text", repo),
+            self.worker("second", "write", ["write", str(repo / "second.txt")], "text", repo),
+        ]})
+        code, out, err = self.call("run", plan, "--run-dir", self.root / "run", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        outcomes = {item["id"]: item for item in json.loads(out)["workers"]}
+        for worker_id in ("first", "second"):
+            outcome = outcomes[worker_id]
+            accounted = set(outcome["touchedFiles"] or []) | set(outcome["sharedChanges"])
+            self.assertIn(f"{worker_id}.txt", accounted)
+            self.assertNotEqual(outcome["readOnlyViolation"], True)
+
+    def test_checkout_guard_is_clean_when_workers_stay_and_skips_only_codex(self):
+        repo = self.make_repo()
+        plan = self.write_plan("clean", {"version": 1, "workers": [
+            self.worker("stays", "write", ["write", "inside.txt"], "text", repo, isolate=True),
+        ]})
+        code, out, err = self.call("run", plan, "--run-dir", self.root / "run", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["checkoutGuard"]["status"], "clean")
+        self.assertFalse(orchestrate.build_report([self.root / "run"])["followUps"]["checkouts"])
+        workers = [
+            {"id": "a", "provider": "claude", "isolate": True, "cwd": str(repo)},
+            {"id": "b", "provider": "codex", "isolate": True, "cwd": str(repo)},
+            {"id": "c", "provider": "agy", "isolate": False, "cwd": str(repo)},
+        ]
+        self.assertEqual(orchestrate.guarded_checkouts(workers), {str(repo.resolve()): ["a"]})
+
+    def test_checkout_guard_ignores_files_of_a_writer_meant_for_the_main_checkout(self):
+        _, orchestration = self.run_two_waves()
+        guard = orchestrate.build_report([orchestration / "02-build"])["runs"][0]["checkoutGuard"]
+        self.assertEqual((guard["status"], guard["roots"][0]["sharedWriters"]), ("clean", ["rename"]))
+
     def test_plan_notes_reach_the_preview(self):
         plan = self.write_plan(
             "plan",
@@ -170,6 +268,107 @@ class RunnerTest(Fixtures):
         self.assertEqual(preview["phase"], "explore")
         self.assertEqual(preview["workers"][0]["why"], "find every caller")
         self.assertEqual(preview["workers"][0]["command"], Path(sys.executable).stem)
+
+    def test_dry_run_warns_an_isolated_worker_about_changes_it_will_not_see(self):
+        repo = self.make_repo()
+        (repo / "README.md").write_text("edited\n", encoding="utf-8")
+        (repo / "notes.txt").write_text("draft\n", encoding="utf-8")
+        (repo / "seeds").mkdir()
+        (repo / "seeds" / "a.txt").write_text("seed\n", encoding="utf-8")
+
+        def warnings(seed_paths):
+            worker = self.worker("build", "write", ["write", "out.txt"], "text", repo, isolate=True, seedPaths=seed_paths)
+            plan = self.write_plan("unseeded", {"version": 1, "workers": [worker]})
+            code, out, err = self.call("dry-run", plan, "--policy", self.policy)
+            self.assertEqual(code, 0, err)
+            return [item for item in json.loads(out)["warnings"] if "will not see" in item]
+
+        found = warnings(["seeds"])
+        self.assertEqual(len(found), 1)
+        self.assertIn("build runs in a worktree made from HEAD, so it will not see 2 uncommitted paths", found[0])
+        self.assertIn("(README.md and notes.txt)", found[0])
+        self.assertNotIn("seeds/a.txt", found[0])
+        self.assertEqual(warnings(["seeds", "README.md", "notes.txt"]), [])
+
+    def test_dry_run_warns_read_only_claude_workers_on_the_haiku_alias(self):
+        base = {"provider": "claude", "cwd": str(self.root), "task": "Read a file."}
+        workers = [
+            {**base, "id": "alias", "mode": "read-only", "model": "haiku", "mcp": True},
+            {**base, "id": "no-mcp", "mode": "read-only", "model": "haiku"},
+            {**base, "id": "full-id", "mode": "read-only", "model": "claude-haiku-5-5"},
+            {**base, "id": "writer", "mode": "write", "model": "haiku"},
+        ]
+        plan = self.write_plan("haiku", {"version": 1, "strategy": "balanced", "workers": workers})
+        code, out, err = self.call("dry-run", plan, "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        found = [item.split(":")[0] for item in json.loads(out)["warnings"] if "haiku alias as Sonnet" in item]
+        self.assertEqual(found, ["alias"])
+
+    def test_dry_run_warns_every_unconfined_writer_without_isolate(self):
+        workers = [
+            self.worker("custom", "write", ["write", "a.txt"], "text", self.root),
+            {"id": "claude", "provider": "claude", "mode": "write", "cwd": str(self.root), "task": "Edit a file."},
+            {"id": "kimi", "provider": "kimi", "mode": "write", "cwd": str(self.root), "task": "Edit a file."},
+            {"id": "codex", "provider": "codex", "mode": "write", "cwd": str(self.root), "task": "Edit a file."},
+        ]
+        plan = self.write_plan("unconfined", {"version": 1, "strategy": "balanced", "workers": workers})
+        code, out, err = self.call("dry-run", plan, "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        found = {item.split(":")[0]: item for item in json.loads(out)["warnings"] if "is not confined to its cwd" in item}
+        self.assertEqual(sorted(found), ["claude", "custom", "kimi"])
+        self.assertIn(f"custom: {Path(sys.executable).stem} is not confined", found["custom"])
+        self.assertIn("kimi is not confined to its cwd, approves every tool", found["kimi"])
+        self.assertIn("give it isolate: true", found["claude"])
+        repo = self.make_repo()
+        isolated = {"id": "isolated", "provider": "claude", "mode": "write", "isolate": True, "cwd": str(repo),
+                    "task": "Edit a file."}
+        code, out, err = self.call("dry-run", self.write_plan("isolated", {"version": 1, "workers": [isolated]}),
+                                   "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        self.assertFalse([item for item in json.loads(out)["warnings"] if "is not confined to its cwd" in item])
+
+    def test_kimi_rules_deny_subagents_commands_and_editors_when_read_only(self):
+        trust = {"deniedCommands": ["sudo"]}
+        writer, reader = self.root / "writer", self.root / "reader"
+        self.assertTrue(orchestrate.write_kimi_rules(writer, trust, False))
+        self.assertTrue(orchestrate.write_kimi_rules(reader, trust, True))
+        pattern = re.compile(r'^pattern = "(.*)"$', re.MULTILINE)
+        write_rules = pattern.findall((writer / orchestrate.KIMI_RULES_PATH).read_text(encoding="utf-8"))
+        read_rules = pattern.findall((reader / orchestrate.KIMI_RULES_PATH).read_text(encoding="utf-8"))
+        self.assertEqual(write_rules[:2], ["Agent", "AgentSwarm"])
+        self.assertIn("Bash(sudo *)", write_rules)
+        self.assertIn("Bash(**/*[;&|] sudo */**)", write_rules)
+        self.assertNotIn("Edit", write_rules)
+        self.assertEqual(read_rules[:4], ["Agent", "AgentSwarm", "Edit", "Write"])
+        self.assertFalse(orchestrate.write_kimi_rules(writer, {}, True))
+        self.assertEqual(pattern.findall((writer / orchestrate.KIMI_RULES_PATH).read_text(encoding="utf-8")), write_rules)
+
+    def test_kimi_denials_are_reported_with_their_command(self):
+        events = [
+            {"role": "assistant", "tool_calls": [{"type": "function", "id": "call_0", "function": {
+                "name": "Bash", "arguments": json.dumps({"command": "sudo -n true"})}}]},
+            {"role": "tool", "tool_call_id": "call_0", "content": 'Tool "Bash" was denied by permission rule.'},
+            {"role": "assistant", "tool_calls": [{"type": "function", "id": "call_1", "function": {
+                "name": "Write", "arguments": json.dumps({"path": "a.txt"})}}]},
+            {"role": "tool", "tool_call_id": "call_1", "content": 'Tool "Write" was denied by permission rule.'},
+            {"role": "tool", "tool_call_id": "call_2", "content": "ok"},
+        ]
+        self.assertEqual(orchestrate.extract_details(events)["permissionDenials"], ["Bash: sudo -n true", "Write"])
+
+    def test_runner_files_stay_out_of_the_worker_diff_and_read_only_check(self):
+        repo = self.make_repo()
+        orchestrate.write_kimi_rules(repo, {}, True)
+        (repo / "worker.txt").write_text("made by the worker\n", encoding="utf-8")
+        hidden = [orchestrate.KIMI_RULES_PATH]
+        worker_dir = self.root / "worker"
+        worker_dir.mkdir()
+        diff_path, error = orchestrate.capture_diff(repo, worker_dir, True, hidden)
+        self.assertIsNone(error)
+        patch = diff_path.read_text(encoding="utf-8")
+        self.assertIn("worker.txt", patch)
+        self.assertNotIn("local.toml", patch)
+        self.assertEqual((worker_dir / "status.txt").read_text(encoding="utf-8"), " A worker.txt\n")
+        self.assertEqual(orchestrate.written_in_worktree(repo, None, hidden), (["worker.txt"], True))
 
     def test_long_or_unknown_notes_are_refused(self):
         worker = self.worker("a", "read-only", ["claude"], "json", self.root)
@@ -346,8 +545,8 @@ class RunnerTest(Fixtures):
 
 
 class InvocationTest(unittest.TestCase):
-    HELP = "--disable --setting-sources --permission-prompts --disable-slash-commands --disallowedTools --strict-mcp-config --max-budget-usd --add-dir --tools"
-    HELP_WITHOUT_TOOLS = "--disable --setting-sources --permission-prompts --disable-slash-commands --disallowedTools --strict-mcp-config --max-budget-usd --add-dir"
+    HELP = "--disable --setting-sources --permission-prompts --disable-slash-commands --disallowedTools --strict-mcp-config --max-budget-usd --add-dir --settings --tools"
+    HELP_WITHOUT_TOOLS = "--disable --setting-sources --permission-prompts --disable-slash-commands --disallowedTools --strict-mcp-config --max-budget-usd --add-dir --settings"
     FEATURES = "multi_agent                              stable             true\nmulti_agent_v2                           stable             false\n"
 
     def build(self, provider, mode="write", cost_cap=None, help_text=None, **extra):
@@ -378,6 +577,49 @@ class InvocationTest(unittest.TestCase):
         self.assertNotIn("--yolo", args)
         self.assertEqual(args[-1], "--prompt=Do the unit.\n- second line")
 
+    def test_agy_writes_a_settings_file_that_allows_commands_in_write_and_only_denies_when_read_only(self):
+        args = self.build("agy", trust={"deniedCommands": ["sudo"]})
+        permissions = json.loads(Path(args[args.index("--settings") + 1]).read_text(encoding="utf-8"))["permissions"]
+        self.assertEqual(permissions["allow"], ["command(*)"])
+        self.assertIn("command(sudo)", permissions["deny"])
+        reader = self.build("agy", mode="read-only", trust={"deniedCommands": ["sudo"]})
+        reader_permissions = json.loads(Path(reader[reader.index("--settings") + 1]).read_text(encoding="utf-8"))["permissions"]
+        self.assertNotIn("allow", reader_permissions)
+        self.assertIn("command(sudo)", reader_permissions["deny"])
+
+    def test_opencode_runs_standalone_with_the_effort_as_a_model_variant(self):
+        args = self.build("opencode", model="opencode-go/glm-5.3-flash", effort="high", resume="ses_1")
+        self.assertEqual(args[:6], ["opencode", "run", "--standalone", "--format", "json", "--archived"])
+        self.assertEqual(args[args.index("--model") + 1], "opencode-go/glm-5.3-flash#high")
+        self.assertEqual(args[args.index("--session") + 1], "ses_1")
+        self.assertEqual(args[-1], "Do the unit.\n- second line")
+        self.assertNotIn("--model", self.build("opencode", effort="high"))
+
+    def test_copilot_hides_agent_tools_denies_commands_and_takes_the_prompt_last(self):
+        args = self.build("copilot", model="gpt-5.6-luna", effort="high", resume="ses_1", trust={"deniedCommands": ["sudo"]})
+        excluded = args[args.index("--excluded-tools") + 1:args.index("--excluded-tools") + 1 + len(orchestrate.COPILOT_AGENT_TOOLS)]
+        self.assertEqual(tuple(excluded), orchestrate.COPILOT_AGENT_TOOLS)
+        self.assertIn("task", excluded)
+        self.assertEqual(args[args.index("--allow-tool") + 1:args.index("--allow-tool") + 3], ["write", "shell"])
+        self.assertEqual(args[args.index("--deny-tool") + 1], "shell(sudo)")
+        self.assertEqual(args[args.index("--model") + 1], "gpt-5.6-luna")
+        self.assertEqual(args[args.index("--reasoning-effort") + 1], "high")
+        self.assertIn("--resume=ses_1", args)
+        self.assertIn("--disable-builtin-mcps", args)
+        self.assertEqual(args[-1], "--prompt=Do the unit.\n- second line")
+        reader = self.build("copilot", mode="read-only")
+        self.assertNotIn("--allow-tool", reader)
+        self.assertEqual(reader[reader.index("--deny-tool") + 1], "write")
+
+    def test_opencode_config_denies_commands_subagents_and_outside_edits(self):
+        writer = json.loads(orchestrate.opencode_config({"deniedCommands": ["sudo"]}, False))["permission"]
+        self.assertEqual(writer["bash"], {"*": "allow", "sudo": "deny", "sudo *": "deny"})
+        self.assertEqual((writer["external_directory"], writer["task"]), ("deny", "deny"))
+        self.assertNotIn("edit", writer)
+        reader = json.loads(orchestrate.opencode_config({}, True))["permission"]
+        self.assertEqual(reader["edit"], "deny")
+        self.assertEqual(reader["bash"]["sudo *"], "deny")
+
     def test_codex_resume_keeps_the_sandbox_and_effort(self):
         args = self.build("codex", effort="high", resume="thread-1")
         self.assertEqual(args[:5], ["codex", "--disable", "multi_agent", "--disable", "multi_agent_v2"])
@@ -400,6 +642,11 @@ class InvocationTest(unittest.TestCase):
         self.assertEqual(args[args.index("--permission-mode") + 1], "dontAsk")
         self.assertNotIn("plan", args)
         self.assertEqual(args[args.index("--tools") + 1], "Read,Grep,Glob")
+
+    def test_claude_haiku_read_only_with_mcp_stays_in_plan_mode(self):
+        args = self.build("claude", mode="read-only", model="haiku", mcp=True)
+        self.assertEqual(args[args.index("--permission-mode") + 1], "plan")
+        self.assertNotIn("--tools", args)
 
     def test_claude_versioned_haiku_id_is_also_detected(self):
         args = self.build("claude", mode="read-only", model="claude-haiku-4-5-20251001")
@@ -474,6 +721,34 @@ class GuardTest(Fixtures):
         report = json.loads(self.call("report", repo / ".orchestration", "--format", "json")[1])
         flagged = {item["worker"]: item for item in report["followUps"]["attention"]}
         self.assertIn("changed the checkout while read-only (new.txt)", flagged["sneaky"]["reasons"][0])
+
+    def test_read_only_work_on_a_cli_without_read_only_is_checked_in_a_worktree(self):
+        repo = self.make_repo()
+        workers = [
+            self.worker("honest", "read-only", ["say", "Read it."], "text", repo),
+            self.worker("sneaky", "read-only", ["write", "new.txt"], "text", repo),
+        ]
+        with mock.patch.dict(orchestrate.PROVIDER_CAPABILITIES["custom"], {"readOnly": False}):
+            plan = self.write_plan("checked", {"version": 1, "strategy": "research", "workers": workers})
+            code, out, err = self.call("dry-run", plan, "--policy", self.policy)
+            self.assertEqual(code, 0, err)
+            preview = json.loads(out)
+            self.assertEqual([w["verifyReadOnly"] for w in preview["workers"]], [True, True])
+            self.assertTrue([w for w in preview["warnings"] if "cannot enforce read-only" in w])
+            code, result, err, run_dir = self.run_plan("checked", workers, strategy="research", maxConcurrent=1)
+        self.assertEqual(code, 0, err)
+        outcomes = {item["id"]: item for item in result["workers"]}
+        self.assertFalse(outcomes["honest"]["readOnlyViolation"])
+        self.assertTrue(outcomes["sneaky"]["readOnlyViolation"])
+        self.assertEqual(outcomes["sneaky"]["touchedFiles"], ["new.txt"])
+        self.assertTrue(outcomes["sneaky"]["worktree"])
+        self.assertFalse((repo / "new.txt").exists())
+        self.assertEqual(git(repo, "status", "--porcelain"), "")
+        self.assertEqual(result["checkoutGuard"]["status"], "clean")
+        report = json.loads(self.call("report", run_dir, "--format", "json")[1])
+        flagged = {item["worker"]: item for item in report["followUps"]["attention"]}
+        self.assertIn("changed the checkout while read-only (new.txt)", flagged["sneaky"]["reasons"][0])
+        self.assertNotIn("honest", flagged)
 
     def test_handoff_status_and_denied_tools_reach_the_report(self):
         workers = [
