@@ -15,6 +15,11 @@ Fixed:
 - `usage --refresh-agy` no longer fails when Windows keeps the temporary folder busy (#16).
 - Read-only Claude Haiku workers without MCP run with `dontAsk` and `--tools Read,Grep,Glob` instead
   of plan mode, which promoted them to Sonnet; a CLI without `--tools` refuses them (#17).
+- Codex quota on ChatGPT Go: its only window, 30 days (`window_minutes: 43200`), is read as `month`
+  and counts as a main window, so `usage`, passive mode, quota guards and the editor treat it as a
+  known reading instead of `missing`.
+- Codex quota skips newer session files that hold no `rate_limits` (Codex Desktop leaves files with
+  only `session_meta`) and reads the newest of the 20 latest rollouts that has a reading.
 
 Changed:
 
