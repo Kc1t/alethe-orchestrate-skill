@@ -7,7 +7,7 @@ provider = sys.argv[1]
 args = sys.argv[2:]
 if "--help" in args:
     print("--disable --disallowedTools --strict-mcp-config --max-budget-usd "
-          "--permission-prompts --setting-sources --disable-slash-commands --add-dir")
+          "--permission-prompts --setting-sources --disable-slash-commands --add-dir --tools")
 elif provider == "opencode":
     config = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT", "{}"))
     step = {"type": "step_finish", "sessionID": "ses_fake", "part": {"type": "step-finish", "cost": 0.01,

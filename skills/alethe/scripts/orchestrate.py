@@ -285,6 +285,11 @@ def denied_commands(trust: Optional[Dict[str, Any]]) -> Tuple[str, ...]:
         return tuple(configured)
     platform = "linux" if sys.platform.startswith("linux") else sys.platform
     return DENIED_COMMANDS.get(platform, UNIX_DENIED_COMMANDS)
+# Claude Code's Plan Mode silently promotes a Haiku session to Sonnet
+# (https://code.claude.com/docs/en/model-config#opusplan-model-setting), which breaks a
+# pinned Haiku worker's model and cost. dontAsk plus this read-only allowlist keeps the
+# worker read-only without entering Plan Mode, so only Haiku needs the detour.
+CLAUDE_HAIKU_READ_ONLY_TOOLS = "Read,Grep,Glob"
 WORKER_STATUSES = ("DONE", "DONE_WITH_CONCERNS", "BLOCKED", "NEEDS_CONTEXT")
 VERDICTS = ("PASS", "FAIL", "NOT_PROVEN")
 MARKS = ("used", "partial", "discarded")
@@ -2987,7 +2992,10 @@ def build_invocation(
 
     if provider == "claude":
         launch = launch_command(resolve_executable("claude"))
-        permission = "plan" if mode == "read-only" else "acceptEdits"
+        is_haiku = bool(model) and re.fullmatch(r"(?:claude-)?haiku(?:-\d[\d-]*)?", model, re.IGNORECASE) is not None
+        # --tools does not limit MCP tools, so a worker with MCP stays in plan mode.
+        read_only_haiku = mode == "read-only" and is_haiku and not worker["mcp"]
+        permission = "dontAsk" if read_only_haiku else "plan" if mode == "read-only" else "acceptEdits"
         args = [
             *launch,
             "--print",
@@ -3000,6 +3008,16 @@ def build_invocation(
         help_text = command_help(launch, help_cache, help_lock)
         if not help_text.strip():
             raise PlanError("cannot read Claude --help for safety flags; repair the CLI/help command before starting a worker")
+        if read_only_haiku:
+            if "--tools" not in help_text:
+                raise PlanError(
+                    "this Claude CLI has no --tools flag, so a read-only Haiku worker cannot be "
+                    "started: Plan Mode would silently promote it to Sonnet "
+                    "(https://code.claude.com/docs/en/model-config#opusplan-model-setting) and no "
+                    "other flag proves the same read-only guarantee; update the CLI or pin a "
+                    "non-Haiku model for this worker"
+                )
+            args += ["--tools", CLAUDE_HAIKU_READ_ONLY_TOOLS]
         if "--setting-sources" in help_text:
             args += ["--setting-sources", "user"]
         if "--permission-prompts" in help_text:
@@ -5541,9 +5559,9 @@ def plan_warnings(plan: Dict[str, Any]) -> List[str]:
             warnings.append(
                 f"{name} runs on {worker['provider']}'s default model, which may be its most expensive; set a tier or a model"
             )
-        if worker["provider"] == "claude" and worker["mode"] == "read-only" and str(worker["model"] or "").lower() == "haiku":
+        if worker["provider"] == "claude" and worker["mode"] == "read-only" and worker["mcp"] and str(worker["model"] or "").lower() == "haiku":
             warnings.append(
-                f"{name}: Claude Code bills the haiku alias as Sonnet in plan mode, which read-only workers use; "
+                f"{name}: Claude Code bills the haiku alias as Sonnet in plan mode, which read-only workers with mcp: true use; "
                 "set the full model id, such as claude-haiku-5-5, to be billed as Haiku"
             )
         if worker["mode"] == "write" and not worker["isolate"] and worker["provider"] not in CONFINED_PROVIDERS:

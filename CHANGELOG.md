@@ -12,6 +12,9 @@ Fixed:
   back. Saving writes the preset last edited, not the last one viewed.
 - opencode workers wrote into the lead checkout; `PWD` is now the worker's cwd (#21).
 - Copilot answers and permission denials were lost (#21).
+- `usage --refresh-agy` no longer fails when Windows keeps the temporary folder busy (#16).
+- Read-only Claude Haiku workers without MCP run with `dontAsk` and `--tools Read,Grep,Glob` instead
+  of plan mode, which promoted them to Sonnet; a CLI without `--tools` refuses them (#17).
 
 Changed:
 
@@ -40,8 +43,8 @@ Added:
 - `decisions` in `validate`/`dry-run` for an effort the provider or model cannot take; `run` refuses
   until the user picks, with a 2-minute default. Plan `effort: null` drops the tier effort (#21).
 - Warning when a worker leaves its playbook phase's provider (#21).
-- `dry-run` warns when a read-only Claude worker uses the `haiku` alias, which Claude Code bills as
-  Sonnet in plan mode (#21).
+- `dry-run` warns when a read-only Claude worker with `mcp: true` uses the `haiku` alias, which Claude
+  Code bills as Sonnet in plan mode (#21, #17).
 - `checkoutGuard`: source checkouts and submodules are compared around waves with isolated workers
   on unconfined providers (all but Codex) (#21).
 - Platform-specific denied shell commands for Claude, Agy, OpenCode, Copilot and adapters;

@@ -26,9 +26,10 @@ asks for a decision.
 The runner probes optional flags from local help where needed. CLI behavior changes over time, so
 unreadable Claude/Codex safety help refuses the worker (retry or repair the CLI). Readable help
 without an optional flag keeps compatibility. Claude uses `--setting-sources user` when available
-to exclude repository settings, hooks and allow rules. In `plan` mode, which read-only Claude workers use, Claude Code
-bills the `haiku` alias as Sonnet; `dry-run` warns about it, and the full id, such as `claude-haiku-5-5`, is billed
-as Haiku. Check the generated `stderr.log` and `outcome.json` rather than treating process exit alone as
+to exclude repository settings, hooks and allow rules. In `plan` mode Claude Code bills the
+`haiku` alias as Sonnet, so read-only Haiku workers run with `dontAsk` and `--tools Read,Grep,Glob` instead (no
+shell); a CLI without `--tools` refuses them. With `mcp: true` they stay in plan mode, because `--tools` does not
+limit MCP tools, and `dry-run` warns about the alias. Check the generated `stderr.log` and `outcome.json` rather than treating process exit alone as
 success.
 
 The equivalent new-session command shapes are:
