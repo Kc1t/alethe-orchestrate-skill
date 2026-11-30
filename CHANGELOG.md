@@ -3,6 +3,91 @@
 The version is the integer in `skills/alethe/SKILL.md` under `metadata.version`.
 Alethe installs and updates the skill by that number.
 
+## Unreleased
+
+Fixed:
+
+- The playbooks editor keeps every routing preset: `routing.presets` holds Economy, Balanced and
+  Performance next to the active one in `basedOn`, `roles` and `rules`, and the editor loads them
+  back. Saving writes the preset last edited, not the last one viewed.
+- opencode workers wrote into the lead checkout; `PWD` is now the worker's cwd (#21).
+- Copilot answers and permission denials were lost (#21).
+- `usage --refresh-agy` no longer fails when Windows keeps the temporary folder busy (#16).
+- Read-only Claude Haiku workers without MCP run with `dontAsk` and `--tools Read,Grep,Glob` instead
+  of plan mode, which promoted them to Sonnet; a CLI without `--tools` refuses them (#17).
+- Codex quota on ChatGPT Go: its only window, 30 days (`window_minutes: 43200`), is read as `month`
+  and counts as a main window, so `usage`, passive mode, quota guards and the editor treat it as a
+  known reading instead of `missing`.
+- Codex quota skips newer session files that hold no `rate_limits` (Codex Desktop leaves files with
+  only `session_meta`) and reads the newest of the 20 latest rollouts that has a reading.
+- The hook accepted no input that started with a UTF-8 BOM, as some Windows shells send it:
+  `hook.py` and `orchestrate.py hook` silently printed nothing. Both now strip the BOM.
+- A resume whose session the provider could not find no longer passes as success. Agy answers an unknown
+  session id by starting a new session with another id and can end `DONE` from the short resume brief alone.
+  The runner now compares the returned `sessionId` with the one sent (Claude and Agy keep it on a real resume)
+  and fails the worker with `failureKind: session_not_found` and no handoff status. Its spend is still reported.
+- `maxReportedCostUsd` and `maxReportedTokens` count only what a resumed worker added. They summed the running
+  totals the providers report for the whole conversation, so a resumed worker was charged for the earlier turns
+  again. The earlier total is read from the same orchestration folder; when it is not there the reported value is
+  kept (never lower) and `resumeIncrement` in `outcome.json` is `unconfirmed`. Other providers are not adjusted.
+
+Changed:
+
+- Read-only workers on Agy, Kimi, OpenCode, Copilot and custom CLIs run in a disposable worktree
+  checked with git status (`verifyReadOnly`, `readOnlyViolation`, `touchedFiles`) instead of being
+  refused. `provider: auto` routes read-only work only to Codex or Claude (#21).
+- Claude write workers may run shell commands except denied ones; Claude is no longer treated as
+  confined (#21).
+- The missing-`isolate` warning covers every unconfined writer (#21).
+- `validate` refuses worktrees in folders outside git (#21).
+- Unknown effort names no longer rank as medium; adapter commands match by stem, ignoring case
+  (#21).
+- Playbook `models` entries accept `efforts`; `adapters` entries are validated (#21).
+- `goal max` makes delegation the default: the lead stays direct only for one file, one obvious
+  edit or about 5 tool calls, writes one "Alethe: N units -> who does each" line, and delegates
+  every other bounded unit. Other goals and `playbooks.yaml` keep their thresholds (#18).
+- Project modes inherit the `everywhere` rules (up to the 8-rule limit) in the hook and in
+  `mode show`, without copying them into `modes.json`; expired `everywhere` modes still drop out.
+- Hook reminders print the interpreter that runs the hook, isolated (`"<sys.executable>" -I`),
+  instead of a bare `python3`, which is missing or a Store stub on many Windows installs.
+
+Added:
+
+- OpenCode and Copilot are built-in providers: per-run deny rules (OpenCode through
+  `OPENCODE_CONFIG_CONTENT` with `run --standalone`, Copilot through `--deny-tool` and
+  `--excluded-tools`), subagents off, resume, denials in `permissionDenials`, OpenCode tokens and
+  cost, and Copilot `premiumRequests` (#21).
+- Workers can name an adapter from the playbooks file as their provider (`provider: "kiro"`);
+  the tier's model and effort go through its `modelFlag` and `effortFlag`. `scaffold --provider`
+  accepts adapter ids (#21).
+- Adapter fields `promptFlag` (prompt flag placed last) and `denyArgs` (repeated per denied
+  command) (#21).
+- `decisions` in `validate`/`dry-run` for an effort the provider or model cannot take; `run` refuses
+  until the user picks, with a 2-minute default. Plan `effort: null` drops the tier effort (#21).
+- Warning when a worker leaves its playbook phase's provider (#21).
+- `dry-run` warns when a read-only Claude worker with `mcp: true` uses the `haiku` alias, which Claude
+  Code bills as Sonnet in plan mode (#21, #17).
+- `checkoutGuard`: source checkouts and submodules are compared around waves with isolated workers
+  on unconfined providers (all but Codex) (#21).
+- Platform-specific denied shell commands for Claude, Agy, OpenCode, Copilot and adapters;
+  `trust.deniedCommands` replaces the list (#21).
+- Deny rules for isolated Kimi workers in `.kimi-code/local.toml` (#21).
+- Submodules are cloned into worktrees from the local copy (#21).
+- `validate`/`dry-run` list uncommitted changes an isolated worker will not see (#21).
+- `sharedChanges`: changes in a shared checkout are credited to the workers running at the time
+  (#21).
+- Guidance for answering `STATUS: NEEDS_CONTEXT` by resuming the worker's session with a short brief instead
+  of launching a new worker (`references/briefs.md`), and how providers behave when a session cannot be
+  resumed (`references/providers.md`). On a synthetic project the resumed worker's own cost was 12 to 48
+  percent below a new worker's with the same quality; the gain is gone for answers of about 20 thousand
+  characters or more.
+- `report` shows a resumed worker as the increment over the earlier turns of the same session. Claude's
+  `total_cost_usd` and Agy's token usage are running totals for the whole conversation, so summing them per
+  worker counted the earlier turns again (+82 percent on the measured case). The value as reported stays in
+  `costUsdReported` / `tokensReported`; when the earlier total is not in the report the worker is marked
+  `incremental: "unconfirmed"` and nothing is estimated. New `totals.resumedIncremental` and
+  `totals.resumedUnconfirmed`. `plan.json` now records `resume`.
+
 ## 24 (2026-11-04)
 
 Fixed:
