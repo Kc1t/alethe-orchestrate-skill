@@ -53,6 +53,11 @@ Changed:
 
 Added:
 
+- `prices.json` lists OpenCode models for `models` and `dry-run` estimates: 89 OpenCode Zen models
+  (`opencode/opencode/*`, from the Zen price table; free models at 0) and 23 OpenCode Go models
+  (`opencode/opencode-go/*`, from each model vendor's own price page; Go Plus and Go Teams share
+  them). Prices are the short-context tier and the list price before limited-time discounts. Go
+  models with no published price (Tencent Hy, contributor models) stay unknown.
 - OpenCode and Copilot are built-in providers: per-run deny rules (OpenCode through
   `OPENCODE_CONFIG_CONTENT` with `run --standalone`, Copilot through `--deny-tool` and
   `--excluded-tools`), subagents off, resume, denials in `permissionDenials`, OpenCode tokens and
