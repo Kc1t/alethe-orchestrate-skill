@@ -6854,14 +6854,14 @@ def spend_text(tokens: Optional[float], cost: Optional[float]) -> str:
 
 def cost_text(worker: Dict[str, Any]) -> str:
     if worker.get("costEstimated"):
-        return f"~{human_cost(worker['estimatedCostUsd'])} est."
+        return f"~{human_cost(worker['estimatedCostUsd'])}"
     return human_cost(worker["costUsd"])
 
 
 def provider_cost_text(entry: Dict[str, Any]) -> str:
     if entry["estimatedCostUsd"] is None:
         return human_cost(entry["costUsd"])
-    estimate = f"~{human_cost(entry['estimatedCostUsd'])} est."
+    estimate = f"~{human_cost(entry['estimatedCostUsd'])}"
     return estimate if not entry["costUsd"] else f"{human_cost(entry['costUsd'])} {estimate}"
 
 
@@ -7180,7 +7180,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
         lines += ["", "## Left to do", ""] + todo
 
     lines += ["", "---", ""]
-    note = ("Tokens and cost are only what each CLI reported; figures marked `est.` are list-price estimates "
+    note = ("Tokens and cost are only what each CLI reported; figures marked `~` are list-price estimates "
             "for workers that reported no cost or 0, never reported spend.")
     if "claude" in totals["costReportedBy"]:
         note += " Claude Code reports cost at API prices, so on a subscription that work used plan limits instead of money."
@@ -7214,7 +7214,7 @@ def render_status(report: Dict[str, Any]) -> str:
     if lead_spend.get("status") == "recorded":
         lead_cost = (lead_spend.get("total") or {}).get("listPriceEstimateUsd")
         if lead_cost is not None:
-            spent += f"; lead ~{human_cost(lead_cost)} est."
+            spent += f"; lead ~{human_cost(lead_cost)}"
     lines.append(spent)
     if report["journal"]:
         last = report["journal"][-1]

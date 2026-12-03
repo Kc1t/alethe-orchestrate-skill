@@ -264,7 +264,7 @@ class UsageCostTest(unittest.TestCase):
         self.assertEqual(report["totals"]["estimatedBy"], ["codex"])
         self.assertEqual(report["totals"]["estimateUnknownFor"], [])
         markdown = runner.render_markdown(report)
-        self.assertIn("~$0.70 est.", markdown)
+        self.assertIn("~$0.70 |", markdown)
         self.assertIn("- **Cost:** none reported; codex reports no cost; "
                       "~$0.70 estimated at list price for codex (no or zero reported cost)", markdown)
 
@@ -281,7 +281,7 @@ class UsageCostTest(unittest.TestCase):
         self.assertEqual(report["totals"]["costZeroBy"], ["opencode"])
         self.assertEqual(report["byProvider"]["opencode"]["estimatedCostUsd"], 0.03)
         markdown = runner.render_markdown(report)
-        self.assertIn("| ~$0.03 est. |", markdown)
+        self.assertIn("| ~$0.03 |", markdown)
         self.assertIn("opencode reports 0 (subscription)", markdown)
 
     def test_reported_cost_stays_and_hides_the_estimate(self):
@@ -305,7 +305,7 @@ class UsageCostTest(unittest.TestCase):
         markdown = runner.render_markdown(report)
         self.assertIn("| $0.50 |", markdown)
         self.assertIn("| claude | 1 | 10s | 120,000 | $0.50 |", markdown)
-        self.assertIn("| codex | 1 | 10s | 150,000 | ~$0.70 est. |", markdown)
+        self.assertIn("| codex | 1 | 10s | 150,000 | ~$0.70 |", markdown)
         self.assertIn("- **Cost:** $0.50 reported by claude; codex reports no cost; "
                       "~$0.70 estimated at list price for codex (no or zero reported cost)", markdown)
 

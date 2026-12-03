@@ -237,13 +237,13 @@ function stats(r) {
   ]
   if (isNum(t.estimatedCostUsd)) {
     const who = (t.estimatedBy ?? []).map(name).join(', ')
-    items.push([`~${cost(t.estimatedCostUsd)} est.`, `estimated at list price${who ? ` for ${who}` : ''} (no or zero reported cost)`])
+    items.push([`~${cost(t.estimatedCostUsd)}`, `estimated at list price${who ? ` for ${who}` : ''} (no or zero reported cost)`])
   }
   const leadSpend = r.leadSpend?.status === 'recorded' ? r.leadSpend : null
   if (leadSpend && isNum(leadSpend.total?.listPriceEstimateUsd)) {
-    items.push([`~${cost(leadSpend.total.listPriceEstimateUsd)} est.`, 'lead (list price)'])
+    items.push([`~${cost(leadSpend.total.listPriceEstimateUsd)}`, 'lead (list price)'])
     if (isNum(t.combinedEstimatedCostUsd)) {
-      items.push([`~${cost(t.combinedEstimatedCostUsd)}`, 'lead and workers together (est.)'])
+      items.push([`~${cost(t.combinedEstimatedCostUsd)}`, 'lead and workers together'])
     }
   }
   const value = t.value
@@ -273,11 +273,11 @@ function routeDiagram(r) {
     h('span', { className: 'role', textContent: 'LEAD' }),
     h('span', { className: 'who', textContent: lead ? name(lead.provider) : 'Lead' }),
     leadModel ? h('span', { className: 'model', textContent: leadModel }) : null,
-    leadEstimate !== null ? h('span', { className: 'spend', title: `~${cost(leadEstimate)} over ${count(leadSpend.total.responses)} responses: a list-price estimate of the lead's own Claude transcript during the orchestration window, a subscription yardstick, not a per-token bill`, textContent: `~${cost(leadEstimate)} est.` }) : null,
+    leadEstimate !== null ? h('span', { className: 'spend', title: `~${cost(leadEstimate)} over ${count(leadSpend.total.responses)} responses: a list-price estimate of the lead's own Claude transcript during the orchestration window, a subscription yardstick, not a per-token bill`, textContent: `~${cost(leadEstimate)}` }) : null,
   ])
   const destNodes = providers.map((p) => h('div', { className: 'dst', 'data-provider': p.label }, [
     h('span', { className: `pill${p === top ? ' top' : ''}`, style: `--pill:${brand(p.provider)}` }, [MARKS[p.provider] ? h('img', { src: MARKS[p.provider], alt: '' }) : null, name(p.label)]),
-    h('div', { className: 'sub' }, [`${plural(p.workers.length, 'worker')} · ${compact(p.tokens)} tokens · ${isNum(p.estimatedCostUsd) && !(p.costUsd > 0) ? `~${cost(p.estimatedCostUsd)} est.` : cost(p.costUsd)}`, p.failed ? h('span', { className: 'bad', textContent: ` · ${p.failed} not succeeded` }) : null]),
+    h('div', { className: 'sub' }, [`${plural(p.workers.length, 'worker')} · ${compact(p.tokens)} tokens · ${isNum(p.estimatedCostUsd) && !(p.costUsd > 0) ? `~${cost(p.estimatedCostUsd)}` : cost(p.costUsd)}`, p.failed ? h('span', { className: 'bad', textContent: ` · ${p.failed} not succeeded` }) : null]),
     h('div', { className: 'models', textContent: [...p.models].join(', ') }),
   ]))
   const wires = svg('svg', { class: 'wires', 'aria-hidden': 'true' })
@@ -352,7 +352,7 @@ function workerTable(r) {
       h('td', { className: 'num', textContent: seconds(w.durationSeconds) }),
       h('td', { className: 'num', textContent: compact(w.tokens) }),
       h('td', { className: 'num' }, w.costEstimated
-        ? h('em', { className: 'est', textContent: `~${cost(w.estimatedCostUsd)} est.`, title: `List-price estimate from prices.json (${w.estimatePriceKey ?? 'unknown model'}); the CLI reported no cost or 0 (subscription)` })
+        ? h('em', { className: 'est', textContent: `~${cost(w.estimatedCostUsd)}`, title: `List-price estimate from prices.json (${w.estimatePriceKey ?? 'unknown model'}); the CLI reported no cost or 0 (subscription)` })
         : cost(w.costUsd)),
       h('td', { textContent: MARK_LABELS[w.mark] ?? '-' }),
     ])
@@ -412,7 +412,7 @@ function render() {
   root.append(h('h2', { textContent: 'Workers' }), workerTable(r))
   const left = todo(r)
   if (left.length) root.append(h('h2', { textContent: 'Left to do' }), h('ul', { className: 'todo' }, left.map((parts) => h('li', {}, parts))))
-  const note = ['Tokens and cost are only what each CLI reported; figures marked est. are list-price estimates for workers that reported no cost or 0, never reported spend.']
+  const note = ['Tokens and cost are only what each CLI reported; figures marked ~ are list-price estimates for workers that reported no cost or 0, never reported spend.']
   if ((r.totals.costReportedBy ?? []).includes('claude')) note.push('Claude reports cost at API prices; on a subscription it used plan limits instead.')
   root.append(h('div', { className: 'foot', textContent: note.join(' ') + (r.skillVersion ? ` alethe-orchestrate v${r.skillVersion}.` : '') }))
 }

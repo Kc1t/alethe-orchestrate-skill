@@ -99,7 +99,7 @@ Added:
   `totals.resumedUnconfirmed`. `plan.json` now records `resume`.
 - `report` labels a list-price estimate next to the reported cost of workers whose CLI reported no cost or
   0 (subscription plans such as opencode-go). `estimatedCostUsd` prices the tokens the CLI did report with
-  the `prices.json` rates (`estimatePriceKey`, per-worker `usage`); it is shown as `~$X est.` and totalled in
+  the `prices.json` rates (`estimatePriceKey`, per-worker `usage`); it is shown as `~$X` and totalled in
   `totals.estimatedCostUsd` / `estimatedBy`, never mixed into `costUsd`. Labels that report only 0 are named
   in `totals.costZeroBy` ("reports 0 (subscription)"). A missing model or rate stays `null`, listed in
   `totals.estimateUnknownFor` ("no price for <worker>"); a resumed Agy worker is never priced twice.

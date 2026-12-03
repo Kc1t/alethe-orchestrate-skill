@@ -142,7 +142,7 @@ class LeadSpendTest(unittest.TestCase):
                       "Lead spend: ~$31.50 at list price, 3 responses, claude-haiku-5-5 and claude-opus-5-5, "
                       f"from the Claude transcript ({start} to {end}); workers ~$0.05; together ~$31.55.",
                       markdown)
-        self.assertIn("; lead ~$31.50 est.", runner.render_status(report))
+        self.assertIn("; lead ~$31.50", runner.render_status(report))
 
     def test_unpriced_lead_model_keeps_the_count_and_says_cost_unknown(self):
         folder = self.orchestration(CLAUDE_LEAD)
@@ -231,7 +231,7 @@ class LeadSpendTest(unittest.TestCase):
         self.assertIn("Lead spend: ~$15.00 at list price, 1 response, claude-opus-5-5", out)
         code, out, err = self.call("status", str(folder), "--session", "01a4-session")
         self.assertEqual(code, 0, err)
-        self.assertIn("; lead ~$15.00 est.", out)
+        self.assertIn("; lead ~$15.00", out)
         code, out, err = self.call("report", str(folder), "--session", "01a4-session", "--format", "json")
         self.assertEqual(json.loads(out)["leadSpend"]["transcript"], str(transcript))
         # A transcript recorded in orchestration.json needs no flag.

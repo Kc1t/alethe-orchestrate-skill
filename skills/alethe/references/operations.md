@@ -112,7 +112,7 @@ or fill an unavailable price. Say it is unknown if the vendor does not publish i
 With subscription billing, quota percent is what is spent; with API billing, the price is.
 `dry-run` uses the table for `listPriceEstimateUsd`, an estimate rather than reported spend or a
 subscription bill. The report shows the metrics the CLIs reported and, for workers that reported no cost
-or 0, a clearly labelled list-price estimate of the same tokens (`~$X est.`, `totals.estimatedCostUsd`);
+or 0, a clearly labelled list-price estimate of the same tokens (`~$X`, `totals.estimatedCostUsd`);
 a missing model or rate is shown as unknown, never filled in.
 
 ## The current orchestration
