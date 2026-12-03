@@ -6110,6 +6110,14 @@ def number(value: Any) -> Optional[float]:
     return None
 
 
+def reported_usage(usage: Any) -> Optional[Dict[str, Any]]:
+    """The per-part token usage a CLI reported, or None when any part is missing."""
+    if not isinstance(usage, dict) or any(key not in usage for key in TOKEN_PARTS):
+        return None
+    parts = {key: number(usage[key]) for key in TOKEN_PARTS}
+    return parts if all(value is not None for value in parts.values()) else None
+
+
 def cached_tokens(usage: Any) -> Optional[int]:
     if not isinstance(usage, dict):
         return None
@@ -6235,6 +6243,7 @@ def collect_run(run_dir: Path) -> Dict[str, Any]:
                 "tokens": reported_total_tokens(metrics.get("usage")),
                 "cachedTokens": cached_tokens(metrics.get("usage")),
                 "cacheReadTokens": cached_tokens(metrics.get("usage")),
+                "usage": reported_usage(metrics.get("usage")),
                 "costByModel": metrics.get("costByModel", {}),
                 "quotaError": outcome.get("quotaError"),
                 "costUsd": number(metrics.get("totalCostUsd")),
@@ -6401,11 +6410,58 @@ def apply_resume_increments(workers: Sequence[Dict[str, Any]]) -> None:
         totals[key] = reported
 
 
+def usage_price_key(worker: Dict[str, Any]) -> Optional[str]:
+    provider = worker.get("provider")
+    model = worker.get("model")
+    if model is None:
+        billed = worker.get("billedModels") or []
+        model = billed[0] if billed else None
+    return f"{provider}/{model}" if provider and model else None
+
+
+def list_price_estimate(usage: Dict[str, Any], price: Dict[str, Any]) -> Optional[float]:
+    """USD at list price for reported tokens; None when a billed part has no rate."""
+    total = 0.0
+    for part, name in (("inputTokens", "input"), ("cacheReadTokens", "cacheRead"),
+                       ("cacheWriteTokens", "cacheWrite"), ("outputTokens", "output")):
+        tokens = number(usage.get(part)) or 0
+        if not tokens:
+            continue
+        rate = price.get(name)
+        if rate is None:
+            return None
+        total += tokens * rate / TOKENS_PER_MILLION
+    return round(total, 8)
+
+
+def estimate_list_costs(workers: Sequence[Dict[str, Any]], policy_path: Path) -> None:
+    """Add a labelled list-price estimate next to reported cost; never invent a number."""
+    try:
+        prices = load_prices(policy_path)["models"]
+    except (PlanError, OSError):
+        prices = None
+    for worker in workers:
+        key = usage_price_key(worker)
+        price = prices.get(key) if prices is not None and key else None
+        worker["estimatePriceKey"] = key
+        estimate = None
+        # A resumed agy worker reports running token totals, so pricing them counts the earlier turns again.
+        if worker.get("usage") is not None and price is not None and not (
+            "tokens" in ACCUMULATING_METRICS.get(worker.get("provider"), ()) and worker.get("incremental")
+        ):
+            estimate = list_price_estimate(worker["usage"], price)
+        worker["estimatedCostUsd"] = estimate
+        worker["costEstimated"] = estimate is not None and (
+            worker["costUsd"] is None or (worker["costUsd"] == 0 and (worker["tokens"] or 0) > 0)
+        )
+
+
 def build_report(run_dirs: Sequence[Path], folder: Optional[Path] = None) -> Dict[str, Any]:
     meta = orchestration_meta(folder)
     runs = sorted((collect_run(path) for path in run_dirs), key=lambda run: run["startedAt"] or "")
     workers = [worker for run in runs for worker in run["workers"]]
     apply_resume_increments(workers)
+    estimate_list_costs(workers, default_policy_path())
     ran = [
         worker
         for worker in workers
@@ -6425,8 +6481,16 @@ def build_report(run_dirs: Sequence[Path], folder: Optional[Path] = None) -> Dic
             "seconds": summed([w["durationSeconds"] for w in workers if w["label"] == label]),
             "tokens": summed([w["tokens"] for w in workers if w["label"] == label]),
             "costUsd": summed([w["costUsd"] for w in workers if w["label"] == label]),
+            "estimatedCostUsd": summed([w["estimatedCostUsd"] for w in workers if w["label"] == label and w["costEstimated"]]),
         }
         for label in labels
+    }
+    # A label counts as reporting 0 only when no worker of that label reported cost above 0.
+    cost_zero_by = {
+        w["label"]
+        for w in workers
+        if w["costUsd"] == 0 and (w["tokens"] or 0) > 0
+        and not any(o["costUsd"] for o in workers if o["label"] == w["label"])
     }
 
     def silent(key: str) -> List[str]:
@@ -6473,6 +6537,11 @@ def build_report(run_dirs: Sequence[Path], folder: Optional[Path] = None) -> Dic
             "costUsd": summed([worker["costUsd"] for worker in workers]),
             "costReportedBy": sorted({w["label"] for w in workers if w["costUsd"] is not None}),
             "costNotReportedBy": silent("costUsd"),
+            "costZeroBy": sorted(cost_zero_by),
+            "estimatedCostUsd": summed([w["estimatedCostUsd"] for w in workers if w["costEstimated"]]),
+            "estimatedBy": sorted({w["label"] for w in workers if w["costEstimated"]}),
+            "estimateUnknownFor": sorted({w["label"] for w in ran
+                if (w["costUsd"] is None or w["costUsd"] == 0) and w["estimatedCostUsd"] is None}),
             "resumedIncremental": [w["id"] for w in workers if w["incremental"] == "confirmed"],
             "resumedUnconfirmed": [w["id"] for w in workers if w["incremental"] == "unconfirmed"],
             "transcriptBytes": sum(worker["transcriptBytes"] for worker in workers),
@@ -6627,6 +6696,19 @@ def spend_text(tokens: Optional[float], cost: Optional[float]) -> str:
     return ", ".join(parts)
 
 
+def cost_text(worker: Dict[str, Any]) -> str:
+    if worker.get("costEstimated"):
+        return f"~{human_cost(worker['estimatedCostUsd'])} est."
+    return human_cost(worker["costUsd"])
+
+
+def provider_cost_text(entry: Dict[str, Any]) -> str:
+    if entry["estimatedCostUsd"] is None:
+        return human_cost(entry["costUsd"])
+    estimate = f"~{human_cost(entry['estimatedCostUsd'])} est."
+    return estimate if not entry["costUsd"] else f"{human_cost(entry['costUsd'])} {estimate}"
+
+
 def value_text(value: Dict[str, Any]) -> str:
     labels = {"used": "used", "partial": "partly used", "discarded": "discarded"}
     parts = []
@@ -6736,6 +6818,13 @@ def render_markdown(report: Dict[str, Any]) -> str:
         cost = "none reported"
     if totals["costNotReportedBy"]:
         cost += f"; {verb_for(totals['costNotReportedBy'], 'reports', 'report')} no cost"
+    if totals["costZeroBy"]:
+        cost += f"; {verb_for(totals['costZeroBy'], 'reports', 'report')} 0 (subscription)"
+    if totals["estimatedCostUsd"] is not None:
+        cost += (f"; ~{human_cost(totals['estimatedCostUsd'])} estimated at list price for "
+                 f"{listed(totals['estimatedBy'])} (no or zero reported cost)")
+    if totals["estimateUnknownFor"]:
+        cost += f"; no price for {listed(totals['estimateUnknownFor'])}"
     lines.append(f"- **Cost:** {cost}")
     if totals["resumedIncremental"]:
         lines.append(
@@ -6804,7 +6893,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
                 human_seconds(worker["durationSeconds"]),
                 human_count(worker["tokens"]),
                 human_count(worker["cachedTokens"]),
-                human_cost(worker["costUsd"]),
+                cost_text(worker),
             ]
             lines.append("| " + " | ".join(row) + " |")
         lines.append("")
@@ -6855,7 +6944,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
         for provider, entry in report["byProvider"].items():
             lines.append(
                 f"| {provider} | {entry['workers']} | {human_seconds(entry['seconds'])} | "
-                f"{human_count(entry['tokens'])} | {human_cost(entry['costUsd'])} |"
+                f"{human_count(entry['tokens'])} | {provider_cost_text(entry)} |"
             )
 
     follow = report["followUps"]
@@ -6897,7 +6986,8 @@ def render_markdown(report: Dict[str, Any]) -> str:
         lines += ["", "## Left to do", ""] + todo
 
     lines += ["", "---", ""]
-    note = "Tokens and cost are only what each CLI reported; nothing is estimated."
+    note = ("Tokens and cost are only what each CLI reported; figures marked `est.` are list-price estimates "
+            "for workers that reported no cost or 0, never reported spend.")
     if "claude" in totals["costReportedBy"]:
         note += " Claude Code reports cost at API prices, so on a subscription that work used plan limits instead of money."
     lines.append(note)
@@ -6922,7 +7012,11 @@ def render_status(report: Dict[str, Any]) -> str:
         done = sum(worker["status"] == "succeeded" for worker in run["workers"])
         waves.append(f"{index}. {run['phase'] or 'wave'} {run['status']} ({done}/{len(run['workers'])})")
     lines.append("Waves: " + "; ".join(waves))
-    lines.append(f"Spent: {counted(totals['calls'], 'worker call')}, {spend_text(totals['tokens'], totals['costUsd'])}")
+    spent = f"Spent: {counted(totals['calls'], 'worker call')}, {spend_text(totals['tokens'], totals['costUsd'])}"
+    if totals["estimatedCostUsd"] is not None:
+        spent += (f"; ~{human_cost(totals['estimatedCostUsd'])} estimated at list price for "
+                  f"{listed(totals['estimatedBy'])} (no or zero reported cost)")
+    lines.append(spent)
     if report["journal"]:
         last = report["journal"][-1]
         lines.append(f"Plan changes: {len(report['journal'])}, last: {NOTE_KINDS[last['kind']].lower()} {last['text'][:90]}")

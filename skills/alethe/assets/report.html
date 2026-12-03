@@ -218,6 +218,7 @@ function normalize(report) {
   Object.values(providers).forEach((p) => {
     p.tokens = sum(p.workers.map((w) => w.tokens))
     p.costUsd = sum(p.workers.map((w) => w.costUsd))
+    p.estimatedCostUsd = sum(p.workers.filter((w) => w.costEstimated).map((w) => w.estimatedCostUsd))
     p.failed = p.workers.filter((w) => w.status !== 'succeeded').length
   })
   return { ...report, runs, workers, totals, providers, journal: report.journal ?? [], followUps: report.followUps ?? {} }
@@ -232,6 +233,10 @@ function stats(r) {
     [compact(t.tokens), isNum(t.cachedTokens) && t.cachedTokens ? `tokens, plus ${compact(t.cachedTokens)} cache reads` : 'tokens reported'],
     [cost(t.costUsd), t.costReportedBy?.length ? `reported by ${t.costReportedBy.map(name).join(', ')}` : 'no CLI reported cost'],
   ]
+  if (isNum(t.estimatedCostUsd)) {
+    const who = (t.estimatedBy ?? []).map(name).join(', ')
+    items.push([`~${cost(t.estimatedCostUsd)} est.`, `estimated at list price${who ? ` for ${who}` : ''} (no or zero reported cost)`])
+  }
   const value = t.value
   if (value) {
     const extra = [value.partial?.workers?.length ? `${value.partial.workers.length} partly` : '', value.discarded?.workers?.length ? `${value.discarded.workers.length} discarded` : ''].filter(Boolean)
@@ -260,7 +265,7 @@ function routeDiagram(r) {
   ])
   const destNodes = providers.map((p) => h('div', { className: 'dst', 'data-provider': p.label }, [
     h('span', { className: `pill${p === top ? ' top' : ''}`, style: `--pill:${brand(p.provider)}` }, [MARKS[p.provider] ? h('img', { src: MARKS[p.provider], alt: '' }) : null, name(p.label)]),
-    h('div', { className: 'sub' }, [`${plural(p.workers.length, 'worker')} · ${compact(p.tokens)} tokens · ${cost(p.costUsd)}`, p.failed ? h('span', { className: 'bad', textContent: ` · ${p.failed} not succeeded` }) : null]),
+    h('div', { className: 'sub' }, [`${plural(p.workers.length, 'worker')} · ${compact(p.tokens)} tokens · ${isNum(p.estimatedCostUsd) && !(p.costUsd > 0) ? `~${cost(p.estimatedCostUsd)} est.` : cost(p.costUsd)}`, p.failed ? h('span', { className: 'bad', textContent: ` · ${p.failed} not succeeded` }) : null]),
     h('div', { className: 'models', textContent: [...p.models].join(', ') }),
   ]))
   const wires = svg('svg', { class: 'wires', 'aria-hidden': 'true' })
@@ -334,7 +339,9 @@ function workerTable(r) {
       h('td', {}, h('span', { className: 'status' }, [h('i', { style: `background:${color}` }), label])),
       h('td', { className: 'num', textContent: seconds(w.durationSeconds) }),
       h('td', { className: 'num', textContent: compact(w.tokens) }),
-      h('td', { className: 'num', textContent: cost(w.costUsd) }),
+      h('td', { className: 'num' }, w.costEstimated
+        ? h('em', { className: 'est', textContent: `~${cost(w.estimatedCostUsd)} est.`, title: `List-price estimate from prices.json (${w.estimatePriceKey ?? 'unknown model'}); the CLI reported no cost or 0 (subscription)` })
+        : cost(w.costUsd)),
       h('td', { textContent: MARK_LABELS[w.mark] ?? '-' }),
     ])
     const dl = h('dl')
@@ -344,6 +351,7 @@ function workerTable(r) {
     add('Error', [w.failureKind, w.error].filter(Boolean).join(': '))
     add('Tier', w.modelNote)
     add('Cache reads', isNum(w.cachedTokens) && w.cachedTokens ? count(w.cachedTokens) : null)
+    add('Estimate', w.costEstimated ? `~${cost(w.estimatedCostUsd)} at list price for ${w.estimatePriceKey ?? 'an unknown model'}` : null)
     add('Changes', w.diff ? `${w.diff.files} files, +${w.diff.insertions} −${w.diff.deletions}` : null)
     add('Session', w.sessionId ? h('code', { textContent: w.sessionId }) : null)
     add('Result', w.resultPath ? h('code', { textContent: w.resultPath }) : null)
@@ -392,7 +400,7 @@ function render() {
   root.append(h('h2', { textContent: 'Workers' }), workerTable(r))
   const left = todo(r)
   if (left.length) root.append(h('h2', { textContent: 'Left to do' }), h('ul', { className: 'todo' }, left.map((parts) => h('li', {}, parts))))
-  const note = ['Tokens and cost are only what each CLI reported; nothing is estimated.']
+  const note = ['Tokens and cost are only what each CLI reported; figures marked est. are list-price estimates for workers that reported no cost or 0, never reported spend.']
   if ((r.totals.costReportedBy ?? []).includes('claude')) note.push('Claude reports cost at API prices; on a subscription it used plan limits instead.')
   root.append(h('div', { className: 'foot', textContent: note.join(' ') + (r.skillVersion ? ` alethe-orchestrate v${r.skillVersion}.` : '') }))
 }
