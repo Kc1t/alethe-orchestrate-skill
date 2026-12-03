@@ -371,11 +371,16 @@ its CLI reported, and what is left to review. Without a path it prefers the curr
 only when none is selected does it fall back to the latest temporary run. Markdown is the default;
 `--format json` returns the same data for tools, and `--write <file>` also saves it.
 
-The report never estimates. Claude Code reports tokens and a cost at API prices, Codex reports
+Reported spend is never estimated. Claude Code reports tokens and a cost at API prices, Codex reports
 tokens only, and other CLIs report whatever their output carries, often nothing; the report says
 which ones reported nothing instead of guessing. On a subscription, Claude's figure is what the
 work would have cost through the API, while the work itself counted against plan limits. "Lead
 context" compares the transcripts that stayed on disk with the results the lead reads.
+
+When the lead is Claude Code, the report also estimates the lead's own spend at list price, read
+from its transcript and counted over the orchestration's window (creation to the last wave, note
+or mark); `new` records the session, and `--session ID` or `--transcript PATH` names one when it
+was not. A missing transcript or a non-Claude lead is stated as such, never shown as 0.
 
 "Left to do" also lists workers that succeeded but said they were blocked or had concerns, got a
 FAIL or NOT_PROVEN verdict, wrote while read-only, or had tool calls denied, each with what to do

@@ -73,6 +73,7 @@ h2 { margin: 32px 0 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.0
 .hub .role { font-size: 9px; font-weight: 700; letter-spacing: 0.14em; color: var(--text-tertiary); }
 .hub .who { font-size: 13px; font-weight: 650; line-height: 1.2; }
 .hub .model { max-width: 100px; font: 10px var(--font-mono); color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hub .spend { max-width: 100px; font: 10px var(--font-mono); color: var(--fg-muted); }
 .dst { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; cursor: default; }
 .pill { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px 0 10px; border: 2px solid transparent; border-radius: var(--radius-md); background: var(--pill); color: #fff; font-weight: 650; }
 .pill.top { border-color: var(--accent); }
@@ -88,6 +89,7 @@ h2 { margin: 32px 0 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.0
 .route.compact .hub img { width: 18px; height: 18px; }
 .route.compact .hub .who { font-size: 11px; }
 .route.compact .hub .model { max-width: 64px; font-size: 9px; }
+.route.compact .hub .spend { max-width: 64px; font-size: 9px; }
 .route.compact .hub .role { display: none; }
 .route.compact .pill { height: 28px; padding: 0 10px 0 8px; font-size: 12px; }
 .route.compact .dst .sub, .route.compact .dst .models { font-size: 10px; white-space: normal; }
@@ -237,6 +239,13 @@ function stats(r) {
     const who = (t.estimatedBy ?? []).map(name).join(', ')
     items.push([`~${cost(t.estimatedCostUsd)} est.`, `estimated at list price${who ? ` for ${who}` : ''} (no or zero reported cost)`])
   }
+  const leadSpend = r.leadSpend?.status === 'recorded' ? r.leadSpend : null
+  if (leadSpend && isNum(leadSpend.total?.listPriceEstimateUsd)) {
+    items.push([`~${cost(leadSpend.total.listPriceEstimateUsd)} est.`, 'lead (list price)'])
+    if (isNum(t.combinedEstimatedCostUsd)) {
+      items.push([`~${cost(t.combinedEstimatedCostUsd)}`, 'lead and workers together (est.)'])
+    }
+  }
   const value = t.value
   if (value) {
     const extra = [value.partial?.workers?.length ? `${value.partial.workers.length} partly` : '', value.discarded?.workers?.length ? `${value.discarded.workers.length} discarded` : ''].filter(Boolean)
@@ -257,11 +266,14 @@ function routeDiagram(r) {
   ]))
   const lead = r.lead && r.lead.provider ? r.lead : null
   const leadModel = lead ? [lead.model, lead.effort].filter(Boolean).join(' ') : ''
+  const leadSpend = r.leadSpend?.status === 'recorded' ? r.leadSpend : null
+  const leadEstimate = leadSpend && isNum(leadSpend.total?.listPriceEstimateUsd) ? leadSpend.total.listPriceEstimateUsd : null
   const hub = h('div', { className: 'hub', title: lead ? `${name(lead.provider)} led this orchestration: it planned the waves and wrote the prompts` : 'The lead was not recorded' }, [
     h('img', { src: lead && MARKS[lead.provider] ? MARKS[lead.provider] : LOGO, alt: '' }),
     h('span', { className: 'role', textContent: 'LEAD' }),
     h('span', { className: 'who', textContent: lead ? name(lead.provider) : 'Lead' }),
     leadModel ? h('span', { className: 'model', textContent: leadModel }) : null,
+    leadEstimate !== null ? h('span', { className: 'spend', title: `~${cost(leadEstimate)} is a list-price estimate of the lead's own Claude transcript during the orchestration window, a subscription yardstick, not a per-token bill`, textContent: `~${cost(leadEstimate)} est. · ${count(leadSpend.total.responses)} responses` }) : null,
   ])
   const destNodes = providers.map((p) => h('div', { className: 'dst', 'data-provider': p.label }, [
     h('span', { className: `pill${p === top ? ' top' : ''}`, style: `--pill:${brand(p.provider)}` }, [MARKS[p.provider] ? h('img', { src: MARKS[p.provider], alt: '' }) : null, name(p.label)]),

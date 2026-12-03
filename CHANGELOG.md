@@ -103,6 +103,12 @@ Added:
   `totals.estimatedCostUsd` / `estimatedBy`, never mixed into `costUsd`. Labels that report only 0 are named
   in `totals.costZeroBy` ("reports 0 (subscription)"). A missing model or rate stays `null`, listed in
   `totals.estimateUnknownFor` ("no price for <worker>"); a resumed Agy worker is never priced twice.
+- `report` and `status` also show the lead's own spend during the orchestration as a list-price estimate
+  read from the lead's Claude Code transcript, counted over the orchestration's window and never mixed into
+  reported worker spend (`leadSpend`, `totals.leadEstimatedCostUsd`,
+  `totals.combinedEstimatedCostUsd` = lead + workers). `new` records the Claude Code session behind a claude
+  lead; `--session ID` or `--transcript PATH` names one when it was not. No transcript, a non-Claude lead or
+  a missing price is said so (`not recorded` / `not read for <provider> leads` / `cost unknown`), never 0.
 
 ## 24 (2026-11-04)
 
