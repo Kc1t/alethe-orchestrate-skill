@@ -73,7 +73,7 @@ h2 { margin: 32px 0 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.0
 .hub .role { font-size: 9px; font-weight: 700; letter-spacing: 0.14em; color: var(--text-tertiary); }
 .hub .who { font-size: 13px; font-weight: 650; line-height: 1.2; }
 .hub .model { max-width: 100px; font: 10px var(--font-mono); color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hub .spend { max-width: 100px; font: 10px var(--font-mono); color: var(--fg-muted); }
+.hub .spend { max-width: 100px; font: 10px var(--font-mono); color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dst { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; cursor: default; }
 .pill { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px 0 10px; border: 2px solid transparent; border-radius: var(--radius-md); background: var(--pill); color: #fff; font-weight: 650; }
 .pill.top { border-color: var(--accent); }
@@ -273,7 +273,7 @@ function routeDiagram(r) {
     h('span', { className: 'role', textContent: 'LEAD' }),
     h('span', { className: 'who', textContent: lead ? name(lead.provider) : 'Lead' }),
     leadModel ? h('span', { className: 'model', textContent: leadModel }) : null,
-    leadEstimate !== null ? h('span', { className: 'spend', title: `~${cost(leadEstimate)} is a list-price estimate of the lead's own Claude transcript during the orchestration window, a subscription yardstick, not a per-token bill`, textContent: `~${cost(leadEstimate)} est. · ${count(leadSpend.total.responses)} responses` }) : null,
+    leadEstimate !== null ? h('span', { className: 'spend', title: `~${cost(leadEstimate)} over ${count(leadSpend.total.responses)} responses: a list-price estimate of the lead's own Claude transcript during the orchestration window, a subscription yardstick, not a per-token bill`, textContent: `~${cost(leadEstimate)} est.` }) : null,
   ])
   const destNodes = providers.map((p) => h('div', { className: 'dst', 'data-provider': p.label }, [
     h('span', { className: `pill${p === top ? ' top' : ''}`, style: `--pill:${brand(p.provider)}` }, [MARKS[p.provider] ? h('img', { src: MARKS[p.provider], alt: '' }) : null, name(p.label)]),
