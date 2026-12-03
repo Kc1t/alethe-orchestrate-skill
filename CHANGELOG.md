@@ -7,6 +7,7 @@ Alethe installs and updates the skill by that number.
 
 Fixed:
 
+- `gemini-4-argon` used the Batch price ($2/$10); Google's Standard price is $4/$20.
 - The playbooks editor keeps every routing preset: `routing.presets` holds Economy, Balanced and
   Performance next to the active one in `basedOn`, `roles` and `rules`, and the editor loads them
   back. Saving writes the preset last edited, not the last one viewed.
@@ -58,6 +59,10 @@ Added:
   (`opencode/opencode-go/*`, from each model vendor's own price page; Go Plus and Go Teams share
   them). Prices are the short-context tier and the list price before limited-time discounts. Go
   models with no published price (Tencent Hy, contributor models) stay unknown.
+- `prices.json` covers every built-in provider: Claude Fable, newer Codex models, Gemini 4 and 3.8
+  for Agy (with its effort-suffixed names), Kimi K3 for the Kimi CLI and the Copilot model list at
+  each vendor's token price. Copilot bills premium requests, so its entries are a yardstick only;
+  MAI Code models and `auto` have no published token price.
 - OpenCode and Copilot are built-in providers: per-run deny rules (OpenCode through
   `OPENCODE_CONFIG_CONTENT` with `run --standalone`, Copilot through `--deny-tool` and
   `--excluded-tools`), subagents off, resume, denials in `permissionDenials`, OpenCode tokens and
