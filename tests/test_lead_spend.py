@@ -1,4 +1,3 @@
-"""The lead's own spend comes from its Claude transcript as a labelled estimate, never a guess."""
 import contextlib
 import importlib.util
 import io
@@ -182,7 +181,6 @@ class LeadSpendTest(unittest.TestCase):
         self.assertIsNone(report["totals"]["leadEstimatedCostUsd"])
         self.assertIn("Lead spend: not read for codex leads.", runner.render_markdown(report))
         self.assertNotIn("lead ~$", runner.render_status(report))
-        # A transcript the user names is still read, whoever led the orchestration.
         transcript = self.claude_transcript("lead-session", [self.response("a")])
         report = runner.build_report([folder / "01-build"], folder, transcript)
         self.assertEqual(report["leadSpend"]["status"], "recorded")
@@ -204,18 +202,15 @@ class LeadSpendTest(unittest.TestCase):
         self.assertEqual(meta["lead"]["provider"], "claude")
         self.assertEqual(meta["lead"]["session"], "01a4-session")
         self.assertEqual(meta["lead"]["transcript"], str(transcript))
-        # A session id whose transcript is not on disk yet keeps the id but no path.
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "no-file"}):
             payload = json.loads(self.call("new", "No transcript yet")[1])
         meta = runner.orchestration_meta(Path(payload["folder"]))
         self.assertEqual(meta["lead"]["session"], "no-file")
         self.assertNotIn("transcript", meta["lead"])
-        # A path-like session id records nothing, the way session_transcript refuses it.
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "../escape"}):
             payload = json.loads(self.call("new", "Odd session id")[1])
         meta = runner.orchestration_meta(Path(payload["folder"]))
         self.assertNotIn("session", meta["lead"])
-        # Another provider's lead is never recorded, even inside Claude Code.
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "01a4-session"}):
             payload = json.loads(self.call("new", "Codex led", "--lead", "codex:gpt-5.5")[1])
         meta = runner.orchestration_meta(Path(payload["folder"]))
@@ -234,7 +229,6 @@ class LeadSpendTest(unittest.TestCase):
         self.assertIn("; lead ~$15.00", out)
         code, out, err = self.call("report", str(folder), "--session", "01a4-session", "--format", "json")
         self.assertEqual(json.loads(out)["leadSpend"]["transcript"], str(transcript))
-        # A transcript recorded in orchestration.json needs no flag.
         meta = runner.orchestration_meta(folder)
         meta["lead"]["transcript"] = str(transcript)
         runner.atomic_write_json(folder / runner.ORCHESTRATION_FILE, meta)

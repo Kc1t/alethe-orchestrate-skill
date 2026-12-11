@@ -4711,7 +4711,6 @@ def lead_text(lead: Optional[Dict[str, Any]]) -> Optional[str]:
 
 
 def plain_session_id(session: Any) -> Optional[str]:
-    # session_transcript refuses anything that could escape the project folder.
     if not isinstance(session, str) or not session:
         return None
     if Path(session).name != session or "/" in session or "\\" in session:
@@ -4720,7 +4719,6 @@ def plain_session_id(session: Any) -> Optional[str]:
 
 
 def record_lead_session(lead: Optional[Dict[str, Any]]) -> None:
-    """Name the Claude Code session behind a claude lead so its spend can be read back."""
     if not lead or lead.get("provider") != "claude":
         return
     session = plain_session_id(os.environ.get("CLAUDE_CODE_SESSION_ID"))
@@ -5174,7 +5172,6 @@ def session_spend_payload(state: Dict[str, Any], policy_path: Path) -> Dict[str,
 
 
 def lead_spend_window(meta: Dict[str, Any], report_window: Dict[str, Any]) -> Dict[str, Any]:
-    """Creation to the last wave, note or mark; the window the lead itself worked inside."""
     start = timestamp(meta.get("createdAt")) or timestamp(report_window.get("startedAt"))
     ends = []
     for run in report_window.get("runs") or []:
@@ -5204,7 +5201,6 @@ def lead_spend_window(meta: Dict[str, Any], report_window: Dict[str, Any]) -> Di
 
 
 def lead_transcript_models(path: Path, start: Optional[dt.datetime], end: dt.datetime) -> Dict[str, Dict[str, Any]]:
-    """Read only the lead's own assistant events inside the window; sidechains stay out."""
     usage_fields = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
     seen = set()
     models: Dict[str, Any] = {}
@@ -5214,7 +5210,7 @@ def lead_transcript_models(path: Path, start: Optional[dt.datetime], end: dt.dat
             at = offset
             offset += len(line)
             if not line.endswith(b"\n"):
-                break  # The CLI is writing this line right now.
+                break
             try:
                 event = json.loads(line)
             except (ValueError, UnicodeError):
@@ -5245,7 +5241,6 @@ def lead_transcript_models(path: Path, start: Optional[dt.datetime], end: dt.dat
 
 def lead_spend(meta: Dict[str, Any], report_window: Dict[str, Any],
                transcript: Optional[Path] = None, session: Optional[str] = None) -> Dict[str, Any]:
-    """The lead's own Claude transcript spend inside the window, as a list-price estimate."""
     lead = meta.get("lead") if isinstance(meta.get("lead"), dict) else None
     provider = lead.get("provider") if lead else None
     explicit = transcript is not None or session is not None
@@ -5268,7 +5263,6 @@ def lead_spend(meta: Dict[str, Any], report_window: Dict[str, Any],
         except OSError:
             models = None
     if models is None:
-        # Never a 0: say what is missing instead of pricing an unknown lead.
         status = "no-transcript" if explicit or provider == "claude" else (
             "unsupported" if provider is not None else "unknown-lead")
         result: Dict[str, Any] = {"status": status, "transcript": None, "window": window,
@@ -6254,7 +6248,6 @@ def number(value: Any) -> Optional[float]:
 
 
 def reported_usage(usage: Any) -> Optional[Dict[str, Any]]:
-    """The per-part token usage a CLI reported, or None when any part is missing."""
     if not isinstance(usage, dict) or any(key not in usage for key in TOKEN_PARTS):
         return None
     parts = {key: number(usage[key]) for key in TOKEN_PARTS}
@@ -6566,7 +6559,6 @@ EFFORT_SUFFIX = re.compile(r"-(?:minimal|low|medium|high|xhigh|max)$")
 
 
 def lookup_price(prices: Dict[str, Any], key: str) -> Tuple[str, Optional[Dict[str, Any]]]:
-    """The exact entry, else the base model without an effort suffix (agy's gemini-3.8-flash-high)."""
     if key in prices:
         return key, prices[key]
     base = EFFORT_SUFFIX.sub("", key.split("#", 1)[0])
@@ -6574,7 +6566,6 @@ def lookup_price(prices: Dict[str, Any], key: str) -> Tuple[str, Optional[Dict[s
 
 
 def list_price_estimate(usage: Dict[str, Any], price: Dict[str, Any]) -> Optional[float]:
-    """USD at list price for reported tokens; None when a billed part has no rate."""
     total = 0.0
     for part, name in (("inputTokens", "input"), ("cacheReadTokens", "cacheRead"),
                        ("cacheWriteTokens", "cacheWrite"), ("outputTokens", "output")):
@@ -6589,7 +6580,6 @@ def list_price_estimate(usage: Dict[str, Any], price: Dict[str, Any]) -> Optiona
 
 
 def estimate_list_costs(workers: Sequence[Dict[str, Any]], policy_path: Path) -> None:
-    """Add a labelled list-price estimate next to reported cost; never invent a number."""
     try:
         prices = load_prices(policy_path)["models"]
     except (PlanError, OSError):
@@ -6601,7 +6591,6 @@ def estimate_list_costs(workers: Sequence[Dict[str, Any]], policy_path: Path) ->
             key, price = lookup_price(prices, key)
         worker["estimatePriceKey"] = key
         estimate = None
-        # A resumed agy worker reports running token totals, so pricing them counts the earlier turns again.
         withheld = "tokens" in ACCUMULATING_METRICS.get(worker.get("provider"), ()) and bool(worker.get("incremental"))
         if worker.get("usage") is None:
             worker["estimateMissing"] = "no-tokens"
@@ -6648,7 +6637,6 @@ def build_report(run_dirs: Sequence[Path], folder: Optional[Path] = None,
         }
         for label in labels
     }
-    # A label counts as reporting 0 only when no worker of that label reported cost above 0.
     cost_zero_by = {
         w["label"]
         for w in workers
@@ -6657,7 +6645,6 @@ def build_report(run_dirs: Sequence[Path], folder: Optional[Path] = None,
     }
 
     def unpriced(reason: str) -> List[str]:
-        # Workers that ran with no or zero reported cost and no estimate, by why the estimate is missing.
         return sorted({w["label"] for w in ran if (w["costUsd"] is None or w["costUsd"] == 0)
                        and w["estimatedCostUsd"] is None and w.get("estimateMissing") == reason})
 
@@ -6891,7 +6878,6 @@ def provider_cost_text(entry: Dict[str, Any]) -> str:
 
 
 def lead_spend_lines(report: Dict[str, Any]) -> List[str]:
-    """The lead's own spend line; empty when there is nothing honest to say about it."""
     spend = report.get("leadSpend")
     spend = spend if isinstance(spend, dict) else {}
     status = spend.get("status")
@@ -6918,7 +6904,6 @@ def lead_spend_lines(report: Dict[str, Any]) -> List[str]:
     totals = report.get("totals") or {}
     workers_cost = summed([totals.get("costUsd"), totals.get("estimatedCostUsd")])
     if workers_cost is not None:
-        # Reported worker cost is real; only a sum that includes an estimate gets the ~.
         mark = "~" if totals.get("estimatedCostUsd") is not None else ""
         pieces.append(f"workers {mark}{human_cost(workers_cost)}")
     if totals.get("combinedEstimatedCostUsd") is not None:
