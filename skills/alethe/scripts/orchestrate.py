@@ -6893,7 +6893,9 @@ def lead_spend_lines(report: Dict[str, Any]) -> List[str]:
     totals = report.get("totals") or {}
     workers_cost = summed([totals.get("costUsd"), totals.get("estimatedCostUsd")])
     if workers_cost is not None:
-        pieces.append(f"workers ~{human_cost(workers_cost)}")
+        # Reported worker cost is real; only a sum that includes an estimate gets the ~.
+        mark = "~" if totals.get("estimatedCostUsd") is not None else ""
+        pieces.append(f"workers {mark}{human_cost(workers_cost)}")
     if totals.get("combinedEstimatedCostUsd") is not None:
         pieces.append(f"together ~{human_cost(totals['combinedEstimatedCostUsd'])}")
     return ["; ".join(pieces) + "."]

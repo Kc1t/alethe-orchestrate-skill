@@ -140,7 +140,7 @@ class LeadSpendTest(unittest.TestCase):
         markdown = runner.render_markdown(report)
         self.assertIn("Lead: claude planned the waves and wrote the prompts\n"
                       "Lead spend: ~$31.50 at list price, 3 responses, claude-haiku-5-5 and claude-opus-5-5, "
-                      f"from the Claude transcript ({start} to {end}); workers ~$0.05; together ~$31.55.",
+                      f"from the Claude transcript ({start} to {end}); workers $0.05; together ~$31.55.",
                       markdown)
         self.assertIn("; lead ~$31.50", runner.render_status(report))
 
