@@ -103,6 +103,10 @@ Added:
   `totals.estimatedCostUsd` / `estimatedBy`, never mixed into `costUsd`. Labels that report only 0 are named
   in `totals.costZeroBy` ("reports 0 (subscription)"). A missing model or rate stays `null`, listed in
   `totals.estimateUnknownFor` ("no price for <worker>"); a resumed Agy worker is never priced twice.
+  A model with an effort suffix (`gemini-3.8-flash-high`) falls back to its base model's price when it
+  has none of its own. Workers whose CLI reports no tokens (Kimi, Copilot) are named in
+  `totals.noTokensFor` ("reports no tokens to estimate from") and resumed Agy workers in
+  `totals.estimateWithheldFor`, instead of "no price".
 - `report` and `status` also show the lead's own spend during the orchestration as a list-price estimate
   read from the lead's Claude Code transcript, counted over the orchestration's window and never mixed into
   reported worker spend (`leadSpend`, `totals.leadEstimatedCostUsd`,

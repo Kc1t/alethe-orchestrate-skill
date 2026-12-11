@@ -347,6 +347,42 @@ class UsageCostTest(unittest.TestCase):
         self.assertIsNone(workers["b"]["estimatedCostUsd"])
         self.assertFalse(workers["b"]["costEstimated"])
         self.assertEqual(report["totals"]["estimatedCostUsd"], 0.02)
+        self.assertEqual(workers["b"]["estimateMissing"], "resumed")
+        self.assertEqual(report["totals"]["estimateUnknownFor"], [])
+        self.assertIn("resumed agy not estimated (running totals)", runner.render_markdown(report))
+
+    def test_effort_suffix_falls_back_to_the_base_model_price(self):
+        self.override_prices({"agy/fixture-flash": {"input": 1, "output": 5, "asOf": "2026-12-01",
+                                                   "source": "https://example.com/prices"}})
+        runs = self.estimate_runs([{"id": "build", "provider": "agy", "model": "fixture-flash-high",
+            "usage": {"inputTokens": 10000, "cacheReadTokens": 0, "cacheWriteTokens": 0, "outputTokens": 2000}}])
+        worker = self.by_id(runner.build_report(runs))["build"]
+        self.assertEqual(worker["estimatePriceKey"], "agy/fixture-flash")
+        self.assertEqual(worker["estimatedCostUsd"], 0.02)
+        self.assertTrue(worker["costEstimated"])
+
+    def test_an_exact_price_wins_over_the_base_model(self):
+        self.override_prices({
+            "agy/fixture-flash": {"input": 1, "output": 5, "asOf": "2026-12-01", "source": "https://example.com/prices"},
+            "agy/fixture-flash-high": {"input": 2, "output": 10, "asOf": "2026-12-01", "source": "https://example.com/prices"},
+        })
+        runs = self.estimate_runs([{"id": "build", "provider": "agy", "model": "fixture-flash-high",
+            "usage": {"inputTokens": 10000, "cacheReadTokens": 0, "cacheWriteTokens": 0, "outputTokens": 2000}}])
+        worker = self.by_id(runner.build_report(runs))["build"]
+        self.assertEqual(worker["estimatePriceKey"], "agy/fixture-flash-high")
+        self.assertEqual(worker["estimatedCostUsd"], 0.04)
+
+    def test_a_cli_without_tokens_is_named_as_such_not_as_unpriced(self):
+        self.override_prices({"kimi/fixture": {"input": 1, "output": 5, "asOf": "2026-12-01",
+                                              "source": "https://example.com/prices"}})
+        runs = self.estimate_runs([{"id": "silent", "provider": "kimi", "model": "fixture"}])
+        report = runner.build_report(runs)
+        self.assertEqual(self.by_id(report)["silent"]["estimateMissing"], "no-tokens")
+        self.assertEqual(report["totals"]["noTokensFor"], ["kimi"])
+        self.assertEqual(report["totals"]["estimateUnknownFor"], [])
+        markdown = runner.render_markdown(report)
+        self.assertIn("kimi reports no tokens to estimate from", markdown)
+        self.assertNotIn("no price for kimi", markdown)
 
 
     def test_workers_persist_real_shaped_quota_and_correct_budget_totals(self):

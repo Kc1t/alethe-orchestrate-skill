@@ -6562,6 +6562,17 @@ def usage_price_key(worker: Dict[str, Any]) -> Optional[str]:
     return f"{provider}/{model}" if provider and model else None
 
 
+EFFORT_SUFFIX = re.compile(r"-(?:minimal|low|medium|high|xhigh|max)$")
+
+
+def lookup_price(prices: Dict[str, Any], key: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """The exact entry, else the base model without an effort suffix (agy's gemini-3.8-flash-high)."""
+    if key in prices:
+        return key, prices[key]
+    base = EFFORT_SUFFIX.sub("", key.split("#", 1)[0])
+    return (base, prices[base]) if base != key and base in prices else (key, None)
+
+
 def list_price_estimate(usage: Dict[str, Any], price: Dict[str, Any]) -> Optional[float]:
     """USD at list price for reported tokens; None when a billed part has no rate."""
     total = 0.0
@@ -6585,14 +6596,22 @@ def estimate_list_costs(workers: Sequence[Dict[str, Any]], policy_path: Path) ->
         prices = None
     for worker in workers:
         key = usage_price_key(worker)
-        price = prices.get(key) if prices is not None and key else None
+        price = None
+        if prices is not None and key:
+            key, price = lookup_price(prices, key)
         worker["estimatePriceKey"] = key
         estimate = None
         # A resumed agy worker reports running token totals, so pricing them counts the earlier turns again.
-        if worker.get("usage") is not None and price is not None and not (
-            "tokens" in ACCUMULATING_METRICS.get(worker.get("provider"), ()) and worker.get("incremental")
-        ):
+        withheld = "tokens" in ACCUMULATING_METRICS.get(worker.get("provider"), ()) and bool(worker.get("incremental"))
+        if worker.get("usage") is None:
+            worker["estimateMissing"] = "no-tokens"
+        elif withheld:
+            worker["estimateMissing"] = "resumed"
+        elif price is None:
+            worker["estimateMissing"] = "no-price"
+        else:
             estimate = list_price_estimate(worker["usage"], price)
+            worker["estimateMissing"] = None if estimate is not None else "no-price"
         worker["estimatedCostUsd"] = estimate
         worker["costEstimated"] = estimate is not None and (
             worker["costUsd"] is None or (worker["costUsd"] == 0 and (worker["tokens"] or 0) > 0)
@@ -6636,6 +6655,11 @@ def build_report(run_dirs: Sequence[Path], folder: Optional[Path] = None,
         if w["costUsd"] == 0 and (w["tokens"] or 0) > 0
         and not any(o["costUsd"] for o in workers if o["label"] == w["label"])
     }
+
+    def unpriced(reason: str) -> List[str]:
+        # Workers that ran with no or zero reported cost and no estimate, by why the estimate is missing.
+        return sorted({w["label"] for w in ran if (w["costUsd"] is None or w["costUsd"] == 0)
+                       and w["estimatedCostUsd"] is None and w.get("estimateMissing") == reason})
 
     def silent(key: str) -> List[str]:
         reporting = {w["label"] for w in workers if w[key] is not None}
@@ -6694,8 +6718,9 @@ def build_report(run_dirs: Sequence[Path], folder: Optional[Path] = None,
             "costZeroBy": sorted(cost_zero_by),
             "estimatedCostUsd": estimated_total,
             "estimatedBy": sorted({w["label"] for w in workers if w["costEstimated"]}),
-            "estimateUnknownFor": sorted({w["label"] for w in ran
-                if (w["costUsd"] is None or w["costUsd"] == 0) and w["estimatedCostUsd"] is None}),
+            "estimateUnknownFor": unpriced("no-price"),
+            "noTokensFor": unpriced("no-tokens"),
+            "estimateWithheldFor": unpriced("resumed"),
             "leadEstimatedCostUsd": lead_estimate,
             "combinedEstimatedCostUsd": combined,
             "resumedIncremental": [w["id"] for w in workers if w["incremental"] == "confirmed"],
@@ -7021,6 +7046,10 @@ def render_markdown(report: Dict[str, Any]) -> str:
                  f"{listed(totals['estimatedBy'])} (no or zero reported cost)")
     if totals["estimateUnknownFor"]:
         cost += f"; no price for {listed(totals['estimateUnknownFor'])}"
+    if totals["noTokensFor"]:
+        cost += f"; {verb_for(totals['noTokensFor'], 'reports', 'report')} no tokens to estimate from"
+    if totals["estimateWithheldFor"]:
+        cost += f"; resumed {listed(totals['estimateWithheldFor'])} not estimated (running totals)"
     lines.append(f"- **Cost:** {cost}")
     if totals["resumedIncremental"]:
         lines.append(
