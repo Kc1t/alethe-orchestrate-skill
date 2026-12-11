@@ -216,6 +216,175 @@ class UsageCostTest(unittest.TestCase):
         self.assertIn("estimate", advisory["label"])
         self.assertTrue(advisory["asOf"])
 
+    def estimate_runs(self, workers):
+        run = self.root / "estimate-run"
+        (run / "workers").mkdir(parents=True)
+        state_workers, plan_workers = {}, []
+        for spec in workers:
+            folder = run / "workers" / spec["id"]
+            folder.mkdir()
+            metrics = {}
+            if spec.get("usage") is not None:
+                metrics["usage"] = spec["usage"]
+            if spec.get("cost") is not None:
+                metrics["totalCostUsd"] = spec["cost"]
+            outcome = {"provider": spec["provider"], "status": spec.get("status", "succeeded"),
+                       "metrics": metrics, "durationSeconds": 10}
+            if spec.get("sessionId"):
+                outcome["sessionId"] = spec["sessionId"]
+            (folder / "outcome.json").write_text(json.dumps(outcome), encoding="utf-8")
+            state_workers[spec["id"]] = {"status": spec.get("status", "succeeded")}
+            plan_workers.append({"id": spec["id"], "provider": spec["provider"], "model": spec.get("model"),
+                                 "resume": spec.get("resume")})
+        (run / "state.json").write_text(json.dumps({"version": 1, "runId": "estimate", "status": "done",
+            "startedAt": "2026-12-03T12:00:00+00:00", "finishedAt": "2026-12-03T12:01:00+00:00",
+            "workers": state_workers}), encoding="utf-8")
+        (run / "plan.json").write_text(json.dumps({"workers": plan_workers}), encoding="utf-8")
+        return [run]
+
+    def override_prices(self, models):
+        (self.root / "alethe-prices.json").write_text(json.dumps({"models": models, "billing": {}}), encoding="utf-8")
+
+    def by_id(self, report):
+        return {w["id"]: w for run in report["runs"] for w in run["workers"]}
+
+    def test_report_estimates_list_price_when_the_cli_reported_no_cost(self):
+        self.override_prices({"codex/fixture": {"input": 2, "output": 10, "asOf": "2026-12-01",
+                                                "source": "https://example.com/prices"}})
+        runs = self.estimate_runs([{"id": "scout", "provider": "codex", "model": "fixture",
+            "usage": {"inputTokens": 100000, "cacheReadTokens": 0, "cacheWriteTokens": 0, "outputTokens": 50000}}])
+        report = runner.build_report(runs)
+        worker = self.by_id(report)["scout"]
+        self.assertIsNone(worker["costUsd"])
+        self.assertEqual(worker["estimatePriceKey"], "codex/fixture")
+        self.assertEqual(worker["estimatedCostUsd"], 0.7)
+        self.assertTrue(worker["costEstimated"])
+        self.assertEqual(worker["usage"]["inputTokens"], 100000)
+        self.assertEqual(report["totals"]["estimatedCostUsd"], 0.7)
+        self.assertEqual(report["totals"]["estimatedBy"], ["codex"])
+        self.assertEqual(report["totals"]["estimateUnknownFor"], [])
+        markdown = runner.render_markdown(report)
+        self.assertIn("~$0.70 |", markdown)
+        self.assertIn("- **Cost:** none reported; codex reports no cost; "
+                      "~$0.70 estimated at list price for codex (no or zero reported cost)", markdown)
+
+    def test_zero_reported_cost_with_tokens_is_estimated_as_list_price(self):
+        self.override_prices({"opencode/fixture-go": {"input": 1, "output": 5, "cacheRead": 0.1,
+            "cacheWrite": 0.5, "asOf": "2026-12-01", "source": "https://example.com/prices"}})
+        runs = self.estimate_runs([{"id": "build", "provider": "opencode", "model": "fixture-go", "cost": 0,
+            "usage": {"inputTokens": 10000, "cacheReadTokens": 100000, "cacheWriteTokens": 0, "outputTokens": 2000}}])
+        report = runner.build_report(runs)
+        worker = self.by_id(report)["build"]
+        self.assertEqual(worker["costUsd"], 0)
+        self.assertEqual(worker["estimatedCostUsd"], 0.03)
+        self.assertTrue(worker["costEstimated"])
+        self.assertEqual(report["totals"]["costZeroBy"], ["opencode"])
+        self.assertEqual(report["byProvider"]["opencode"]["estimatedCostUsd"], 0.03)
+        markdown = runner.render_markdown(report)
+        self.assertIn("| ~$0.03 |", markdown)
+        self.assertIn("opencode reports 0 (subscription)", markdown)
+
+    def test_reported_cost_stays_and_hides_the_estimate(self):
+        self.override_prices({
+            "claude/paid-fixture": {"input": 3, "output": 15, "asOf": "2026-12-01", "source": "https://example.com/prices"},
+            "codex/fixture": {"input": 2, "output": 10, "asOf": "2026-12-01", "source": "https://example.com/prices"},
+        })
+        runs = self.estimate_runs([
+            {"id": "paid", "provider": "claude", "model": "paid-fixture", "cost": 0.5,
+             "usage": {"inputTokens": 30000, "cacheReadTokens": 0, "cacheWriteTokens": 0, "outputTokens": 90000}},
+            {"id": "scout", "provider": "codex", "model": "fixture",
+             "usage": {"inputTokens": 100000, "cacheReadTokens": 0, "cacheWriteTokens": 0, "outputTokens": 50000}},
+        ])
+        report = runner.build_report(runs)
+        worker = self.by_id(report)["paid"]
+        self.assertEqual(worker["costUsd"], 0.5)
+        self.assertFalse(worker["costEstimated"])
+        self.assertEqual(report["totals"]["costUsd"], 0.5)
+        self.assertIn("claude", report["totals"]["costReportedBy"])
+        self.assertEqual(report["totals"]["estimatedBy"], ["codex"])
+        markdown = runner.render_markdown(report)
+        self.assertIn("| $0.50 |", markdown)
+        self.assertIn("| claude | 1 | 10s | 120,000 | $0.50 |", markdown)
+        self.assertIn("| codex | 1 | 10s | 150,000 | ~$0.70 |", markdown)
+        self.assertIn("- **Cost:** $0.50 reported by claude; codex reports no cost; "
+                      "~$0.70 estimated at list price for codex (no or zero reported cost)", markdown)
+
+    def test_unknown_model_is_never_priced(self):
+        runs = self.estimate_runs([{"id": "mystery", "provider": "codex", "model": "not-a-real-model",
+            "usage": {"inputTokens": 1000, "cacheReadTokens": 0, "cacheWriteTokens": 0, "outputTokens": 100}}])
+        report = runner.build_report(runs)
+        worker = self.by_id(report)["mystery"]
+        self.assertEqual(worker["estimatePriceKey"], "codex/not-a-real-model")
+        self.assertIsNone(worker["estimatedCostUsd"])
+        self.assertFalse(worker["costEstimated"])
+        self.assertEqual(report["totals"]["estimateUnknownFor"], ["codex"])
+        self.assertIn("no price for codex", runner.render_markdown(report))
+
+    def test_cache_tokens_without_a_rate_have_no_estimate(self):
+        self.override_prices({"codex/fixture": {"input": 2, "output": 10, "asOf": "2026-12-01",
+                                                "source": "https://example.com/prices"}})
+        runs = self.estimate_runs([{"id": "cached", "provider": "codex", "model": "fixture",
+            "usage": {"inputTokens": 1000, "cacheReadTokens": 5000, "cacheWriteTokens": 0, "outputTokens": 100}}])
+        report = runner.build_report(runs)
+        worker = self.by_id(report)["cached"]
+        self.assertIsNone(worker["estimatedCostUsd"])
+        self.assertFalse(worker["costEstimated"])
+        self.assertEqual(report["totals"]["estimateUnknownFor"], ["codex"])
+
+    def test_resumed_accumulating_worker_is_not_priced_twice(self):
+        self.override_prices({"agy/fixture": {"input": 1, "output": 5, "asOf": "2026-12-01",
+                                             "source": "https://example.com/prices"}})
+        runs = self.estimate_runs([
+            {"id": "e1", "provider": "agy", "model": "fixture", "sessionId": "agy-1",
+             "usage": {"inputTokens": 10000, "cacheReadTokens": 0, "cacheWriteTokens": 0, "outputTokens": 2000}},
+            {"id": "b", "provider": "agy", "model": "fixture", "sessionId": "agy-1", "resume": True,
+             "usage": {"inputTokens": 15000, "cacheReadTokens": 0, "cacheWriteTokens": 0, "outputTokens": 3000}},
+        ])
+        report = runner.build_report(runs)
+        workers = self.by_id(report)
+        self.assertEqual(workers["b"]["incremental"], "confirmed")
+        self.assertEqual(workers["e1"]["estimatedCostUsd"], 0.02)
+        self.assertIsNone(workers["b"]["estimatedCostUsd"])
+        self.assertFalse(workers["b"]["costEstimated"])
+        self.assertEqual(report["totals"]["estimatedCostUsd"], 0.02)
+        self.assertEqual(workers["b"]["estimateMissing"], "resumed")
+        self.assertEqual(report["totals"]["estimateUnknownFor"], [])
+        self.assertIn("resumed agy not estimated (running totals)", runner.render_markdown(report))
+
+    def test_effort_suffix_falls_back_to_the_base_model_price(self):
+        self.override_prices({"agy/fixture-flash": {"input": 1, "output": 5, "asOf": "2026-12-01",
+                                                   "source": "https://example.com/prices"}})
+        runs = self.estimate_runs([{"id": "build", "provider": "agy", "model": "fixture-flash-high",
+            "usage": {"inputTokens": 10000, "cacheReadTokens": 0, "cacheWriteTokens": 0, "outputTokens": 2000}}])
+        worker = self.by_id(runner.build_report(runs))["build"]
+        self.assertEqual(worker["estimatePriceKey"], "agy/fixture-flash")
+        self.assertEqual(worker["estimatedCostUsd"], 0.02)
+        self.assertTrue(worker["costEstimated"])
+
+    def test_an_exact_price_wins_over_the_base_model(self):
+        self.override_prices({
+            "agy/fixture-flash": {"input": 1, "output": 5, "asOf": "2026-12-01", "source": "https://example.com/prices"},
+            "agy/fixture-flash-high": {"input": 2, "output": 10, "asOf": "2026-12-01", "source": "https://example.com/prices"},
+        })
+        runs = self.estimate_runs([{"id": "build", "provider": "agy", "model": "fixture-flash-high",
+            "usage": {"inputTokens": 10000, "cacheReadTokens": 0, "cacheWriteTokens": 0, "outputTokens": 2000}}])
+        worker = self.by_id(runner.build_report(runs))["build"]
+        self.assertEqual(worker["estimatePriceKey"], "agy/fixture-flash-high")
+        self.assertEqual(worker["estimatedCostUsd"], 0.04)
+
+    def test_a_cli_without_tokens_is_named_as_such_not_as_unpriced(self):
+        self.override_prices({"kimi/fixture": {"input": 1, "output": 5, "asOf": "2026-12-01",
+                                              "source": "https://example.com/prices"}})
+        runs = self.estimate_runs([{"id": "silent", "provider": "kimi", "model": "fixture"}])
+        report = runner.build_report(runs)
+        self.assertEqual(self.by_id(report)["silent"]["estimateMissing"], "no-tokens")
+        self.assertEqual(report["totals"]["noTokensFor"], ["kimi"])
+        self.assertEqual(report["totals"]["estimateUnknownFor"], [])
+        markdown = runner.render_markdown(report)
+        self.assertIn("kimi reports no tokens to estimate from", markdown)
+        self.assertNotIn("no price for kimi", markdown)
+
+
     def test_workers_persist_real_shaped_quota_and_correct_budget_totals(self):
         import sys
         fake = Path(__file__).with_name("fake_usage_cli.py")

@@ -202,7 +202,7 @@ adapter. Um esforço que a CLI ou o modelo não aceita nunca é descartado em si
 
 ## Por Que É Diferente
 
-- **Gasto real, nunca estimado:** tokens e custo como cada CLI informou, separados entre resultados usados e descartados.
+- **Gasto real, estimativas rotuladas:** tokens e custo como cada CLI informou, separados entre resultados usados e descartados; quando uma CLI não informa custo ou informa 0 (assinatura), o relatório acrescenta uma estimativa a preço de tabela claramente rotulada, nunca misturada ao gasto informado; o gasto do próprio líder no Claude aparece da mesma forma, como estimativa a preço de tabela lida da sua transcrição.
 - **Limites aplicados:** orçamento por wave e por orquestração, teto de custo nos workers Claude, sem subagentes.
 - **Nunca deixa a cota estourar:** lê o uso do Claude e do Codex antes de cada wave, não inicia workers passada a linha de parada e te pergunta, com opções, antes de gastar além dela.
 - **Workers enxutos e conferidos:** sem servidores MCP nos workers Codex e Claude, comandos destrutivos negados, e o git pega um worker só leitura que escreveu ou um isolado que escreveu fora da sua worktree.

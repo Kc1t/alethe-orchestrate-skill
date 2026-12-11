@@ -198,7 +198,7 @@ effort a CLI or model cannot take is never dropped silently: the lead asks you f
 
 ## Why It's Different
 
-- **Real spend, never estimated:** tokens and cost as each CLI reported them, split between used and discarded results.
+- **Real spend, estimates labelled:** tokens and cost as each CLI reported them, split between used and discarded results; when a CLI reports no cost or 0 (a subscription), the report adds a clearly labelled list-price estimate, never mixed into reported spend; the lead's own Claude spend is shown the same way, as a list-price estimate from its transcript.
 - **Enforced limits:** budgets per wave and per orchestration, a hard cost cap on Claude workers, no subagents.
 - **Never runs your quota dry:** it reads Claude and Codex usage before every wave, refuses to start workers past a stop line, and asks you, with options, before it would spend past it.
 - **Lean, checked workers:** no MCP servers in Codex and Claude workers, destructive commands denied, and git catches a read-only worker that wrote or an isolated one that wrote outside its worktree.
