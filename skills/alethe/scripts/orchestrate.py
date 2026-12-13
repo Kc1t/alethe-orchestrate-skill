@@ -4710,6 +4710,26 @@ def lead_text(lead: Optional[Dict[str, Any]]) -> Optional[str]:
     return f"{lead.get('provider')} ({detail})" if detail else str(lead.get("provider"))
 
 
+def plain_session_id(session: Any) -> Optional[str]:
+    if not isinstance(session, str) or not session:
+        return None
+    if Path(session).name != session or "/" in session or "\\" in session:
+        return None
+    return session
+
+
+def record_lead_session(lead: Optional[Dict[str, Any]]) -> None:
+    if not lead or lead.get("provider") != "claude":
+        return
+    session = plain_session_id(os.environ.get("CLAUDE_CODE_SESSION_ID"))
+    if session is None:
+        return
+    lead["session"] = session
+    transcript = session_transcript(Path.cwd(), session)
+    if transcript is not None:
+        lead["transcript"] = str(transcript)
+
+
 def new_orchestration(title: str, playbook: Optional[str], why: Optional[str], lead: Optional[str] = None) -> Dict[str, Any]:
     meta = {
         "version": 1,
@@ -4719,6 +4739,7 @@ def new_orchestration(title: str, playbook: Optional[str], why: Optional[str], l
         "lead": lead_identity(lead),
         "createdAt": now_iso(),
     }
+    record_lead_session(meta["lead"])
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     folder = orchestrations_home() / f"{stamp}-{slugify(meta['title'], 'orchestration')}"
     folder.mkdir(parents=True)
@@ -5148,6 +5169,122 @@ def session_spend_payload(state: Dict[str, Any], policy_path: Path) -> Dict[str,
         if not cache:
             summary["listPriceEstimateUsd"] = None
     return result
+
+
+def lead_spend_window(meta: Dict[str, Any], report_window: Dict[str, Any]) -> Dict[str, Any]:
+    start = timestamp(meta.get("createdAt")) or timestamp(report_window.get("startedAt"))
+    ends = []
+    for run in report_window.get("runs") or []:
+        if not isinstance(run, dict):
+            continue
+        end = timestamp(run.get("finishedAt"))
+        if end is not None:
+            ends.append(end)
+        run_dir = run.get("runDir")
+        if not isinstance(run_dir, str):
+            continue
+        for worker in run.get("workers") or []:
+            if not isinstance(worker, dict):
+                continue
+            mark = read_optional_json(Path(run_dir) / "workers" / str(worker.get("id")) / "mark.json")
+            if isinstance(mark, dict) and mark.get("mark") in MARKS:
+                end = timestamp(mark.get("markedAt"))
+                if end is not None:
+                    ends.append(end)
+    for entry in report_window.get("journal") or []:
+        end = timestamp(entry.get("at")) if isinstance(entry, dict) else None
+        if end is not None:
+            ends.append(end)
+    end = max(ends) if ends else dt.datetime.now(dt.timezone.utc)
+    return {"start": start.astimezone(dt.timezone.utc).isoformat() if start else None,
+            "end": end.astimezone(dt.timezone.utc).isoformat()}
+
+
+def lead_transcript_models(path: Path, start: Optional[dt.datetime], end: dt.datetime) -> Dict[str, Dict[str, Any]]:
+    usage_fields = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+    seen = set()
+    models: Dict[str, Any] = {}
+    with path.open("rb") as handle:
+        offset = 0
+        for line in handle:
+            at = offset
+            offset += len(line)
+            if not line.endswith(b"\n"):
+                break
+            try:
+                event = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if not isinstance(event, dict) or event.get("type") != "assistant" or event.get("isSidechain") is True:
+                continue
+            message = event.get("message")
+            if not isinstance(message, dict) or not isinstance(message.get("usage"), dict):
+                continue
+            identity = message.get("id") or event.get("requestId") or f"{path}:{at}"
+            if not isinstance(identity, str) or identity in seen:
+                continue
+            seen.add(identity)
+            stamp = timestamp(event.get("timestamp"))
+            if stamp is None or (start is not None and stamp < start) or stamp > end:
+                continue
+            model = message.get("model")
+            model = model if isinstance(model, str) and model else "unknown"
+            entry = token_totals()
+            for field, raw_field in zip(TOKEN_PARTS, usage_fields):
+                value = number(message["usage"].get(raw_field))
+                entry[field] = int(value) if value is not None and math.isfinite(value) and value > 0 else 0
+            entry["responses"] = 1
+            entry["firstTimestamp"] = entry["lastTimestamp"] = stamp.isoformat()
+            add_token_totals(models.setdefault(model, token_totals()), entry)
+    return models
+
+
+def lead_spend(meta: Dict[str, Any], report_window: Dict[str, Any],
+               transcript: Optional[Path] = None, session: Optional[str] = None) -> Dict[str, Any]:
+    lead = meta.get("lead") if isinstance(meta.get("lead"), dict) else None
+    provider = lead.get("provider") if lead else None
+    explicit = transcript is not None or session is not None
+    path = transcript
+    if path is None and session is not None:
+        path = session_transcript(Path.cwd(), session)
+    if path is None and lead:
+        recorded = lead.get("transcript")
+        if isinstance(recorded, str) and Path(recorded).expanduser().is_file():
+            path = Path(recorded)
+    if path is None and lead and plain_session_id(lead.get("session")) is not None:
+        path = session_transcript(Path.cwd(), lead["session"])
+    window = lead_spend_window(meta, report_window)
+    models = None
+    if path is not None:
+        path = path.expanduser()
+        try:
+            if path.is_file():
+                models = lead_transcript_models(path, timestamp(window["start"]), timestamp(window["end"]))
+        except OSError:
+            models = None
+    if models is None:
+        status = "no-transcript" if explicit or provider == "claude" else (
+            "unsupported" if provider is not None else "unknown-lead")
+        result: Dict[str, Any] = {"status": status, "transcript": None, "window": window,
+                                  "models": {}, "total": priced_token_totals(token_totals(), None)}
+        if status == "unsupported":
+            result["provider"] = provider
+        return result
+    try:
+        prices = load_prices(default_policy_path())
+    except (PlanError, OSError):
+        prices = None
+    priced = {}
+    total = token_totals()
+    for model, tokens in models.items():
+        price_key, price = transcript_price(model, prices) if prices is not None else (None, None)
+        priced[model] = {**priced_token_totals(tokens, price), "priceKey": price_key}
+        add_token_totals(total, tokens)
+    costs = [entry["listPriceEstimateUsd"] for entry in priced.values()]
+    summary = priced_token_totals(total, None)
+    summary["listPriceEstimateUsd"] = round(sum(costs), 8) if all(cost is not None for cost in costs) else None
+    return {"status": "recorded", "transcript": str(path), "window": window,
+            "models": priced, "total": summary}
 
 
 def spend_payload(
@@ -6110,6 +6247,13 @@ def number(value: Any) -> Optional[float]:
     return None
 
 
+def reported_usage(usage: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(usage, dict) or any(key not in usage for key in TOKEN_PARTS):
+        return None
+    parts = {key: number(usage[key]) for key in TOKEN_PARTS}
+    return parts if all(value is not None for value in parts.values()) else None
+
+
 def cached_tokens(usage: Any) -> Optional[int]:
     if not isinstance(usage, dict):
         return None
@@ -6235,6 +6379,7 @@ def collect_run(run_dir: Path) -> Dict[str, Any]:
                 "tokens": reported_total_tokens(metrics.get("usage")),
                 "cachedTokens": cached_tokens(metrics.get("usage")),
                 "cacheReadTokens": cached_tokens(metrics.get("usage")),
+                "usage": reported_usage(metrics.get("usage")),
                 "costByModel": metrics.get("costByModel", {}),
                 "quotaError": outcome.get("quotaError"),
                 "costUsd": number(metrics.get("totalCostUsd")),
@@ -6401,11 +6546,74 @@ def apply_resume_increments(workers: Sequence[Dict[str, Any]]) -> None:
         totals[key] = reported
 
 
-def build_report(run_dirs: Sequence[Path], folder: Optional[Path] = None) -> Dict[str, Any]:
+def usage_price_key(worker: Dict[str, Any]) -> Optional[str]:
+    provider = worker.get("provider")
+    model = worker.get("model")
+    if model is None:
+        billed = worker.get("billedModels") or []
+        model = billed[0] if billed else None
+    return f"{provider}/{model}" if provider and model else None
+
+
+EFFORT_SUFFIX = re.compile(r"-(?:minimal|low|medium|high|xhigh|max)$")
+
+
+def lookup_price(prices: Dict[str, Any], key: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+    if key in prices:
+        return key, prices[key]
+    base = EFFORT_SUFFIX.sub("", key.split("#", 1)[0])
+    return (base, prices[base]) if base != key and base in prices else (key, None)
+
+
+def list_price_estimate(usage: Dict[str, Any], price: Dict[str, Any]) -> Optional[float]:
+    total = 0.0
+    for part, name in (("inputTokens", "input"), ("cacheReadTokens", "cacheRead"),
+                       ("cacheWriteTokens", "cacheWrite"), ("outputTokens", "output")):
+        tokens = number(usage.get(part)) or 0
+        if not tokens:
+            continue
+        rate = price.get(name)
+        if rate is None:
+            return None
+        total += tokens * rate / TOKENS_PER_MILLION
+    return round(total, 8)
+
+
+def estimate_list_costs(workers: Sequence[Dict[str, Any]], policy_path: Path) -> None:
+    try:
+        prices = load_prices(policy_path)["models"]
+    except (PlanError, OSError):
+        prices = None
+    for worker in workers:
+        key = usage_price_key(worker)
+        price = None
+        if prices is not None and key:
+            key, price = lookup_price(prices, key)
+        worker["estimatePriceKey"] = key
+        estimate = None
+        withheld = "tokens" in ACCUMULATING_METRICS.get(worker.get("provider"), ()) and bool(worker.get("incremental"))
+        if worker.get("usage") is None:
+            worker["estimateMissing"] = "no-tokens"
+        elif withheld:
+            worker["estimateMissing"] = "resumed"
+        elif price is None:
+            worker["estimateMissing"] = "no-price"
+        else:
+            estimate = list_price_estimate(worker["usage"], price)
+            worker["estimateMissing"] = None if estimate is not None else "no-price"
+        worker["estimatedCostUsd"] = estimate
+        worker["costEstimated"] = estimate is not None and (
+            worker["costUsd"] is None or (worker["costUsd"] == 0 and (worker["tokens"] or 0) > 0)
+        )
+
+
+def build_report(run_dirs: Sequence[Path], folder: Optional[Path] = None,
+                 lead_transcript: Optional[Path] = None, lead_session: Optional[str] = None) -> Dict[str, Any]:
     meta = orchestration_meta(folder)
     runs = sorted((collect_run(path) for path in run_dirs), key=lambda run: run["startedAt"] or "")
     workers = [worker for run in runs for worker in run["workers"]]
     apply_resume_increments(workers)
+    estimate_list_costs(workers, default_policy_path())
     ran = [
         worker
         for worker in workers
@@ -6425,9 +6633,20 @@ def build_report(run_dirs: Sequence[Path], folder: Optional[Path] = None) -> Dic
             "seconds": summed([w["durationSeconds"] for w in workers if w["label"] == label]),
             "tokens": summed([w["tokens"] for w in workers if w["label"] == label]),
             "costUsd": summed([w["costUsd"] for w in workers if w["label"] == label]),
+            "estimatedCostUsd": summed([w["estimatedCostUsd"] for w in workers if w["label"] == label and w["costEstimated"]]),
         }
         for label in labels
     }
+    cost_zero_by = {
+        w["label"]
+        for w in workers
+        if w["costUsd"] == 0 and (w["tokens"] or 0) > 0
+        and not any(o["costUsd"] for o in workers if o["label"] == w["label"])
+    }
+
+    def unpriced(reason: str) -> List[str]:
+        return sorted({w["label"] for w in ran if (w["costUsd"] is None or w["costUsd"] == 0)
+                       and w["estimatedCostUsd"] is None and w.get("estimateMissing") == reason})
 
     def silent(key: str) -> List[str]:
         reporting = {w["label"] for w in workers if w[key] is not None}
@@ -6447,6 +6666,15 @@ def build_report(run_dirs: Sequence[Path], folder: Optional[Path] = None) -> Dic
     for run in runs:
         if run["playbook"] and run["playbook"] not in playbooks:
             playbooks.append(run["playbook"])
+    journal = read_journal(folder)
+    started = runs[0]["startedAt"] if runs else None
+    cost_total = summed([worker["costUsd"] for worker in workers])
+    estimated_total = summed([w["estimatedCostUsd"] for w in workers if w["costEstimated"]])
+    spend = lead_spend(meta, {"startedAt": started, "runs": runs, "journal": journal},
+                       lead_transcript, lead_session)
+    lead_estimate = spend["total"]["listPriceEstimateUsd"] if spend["status"] == "recorded" else None
+    combined = None if lead_estimate is None else round(
+        lead_estimate + sum(part for part in (cost_total, estimated_total) if part is not None), 8)
     return {
         "version": 1,
         "generatedAt": now_iso(),
@@ -6455,8 +6683,9 @@ def build_report(run_dirs: Sequence[Path], folder: Optional[Path] = None) -> Dic
         "playbooks": playbooks,
         "why": meta.get("why"),
         "lead": meta.get("lead") if isinstance(meta.get("lead"), dict) else None,
-        "journal": read_journal(folder),
-        "startedAt": runs[0]["startedAt"] if runs else None,
+        "leadSpend": spend,
+        "journal": journal,
+        "startedAt": started,
         "finishedAt": max((run["finishedAt"] or "" for run in runs), default="") or None,
         "totals": {
             "runs": len(runs),
@@ -6470,9 +6699,17 @@ def build_report(run_dirs: Sequence[Path], folder: Optional[Path] = None) -> Dic
             "cachedTokens": summed([worker["cachedTokens"] for worker in workers]),
             "cacheReadTokens": summed([worker["cachedTokens"] for worker in workers]),
             "tokensNotReportedBy": silent("tokens"),
-            "costUsd": summed([worker["costUsd"] for worker in workers]),
+            "costUsd": cost_total,
             "costReportedBy": sorted({w["label"] for w in workers if w["costUsd"] is not None}),
             "costNotReportedBy": silent("costUsd"),
+            "costZeroBy": sorted(cost_zero_by),
+            "estimatedCostUsd": estimated_total,
+            "estimatedBy": sorted({w["label"] for w in workers if w["costEstimated"]}),
+            "estimateUnknownFor": unpriced("no-price"),
+            "noTokensFor": unpriced("no-tokens"),
+            "estimateWithheldFor": unpriced("resumed"),
+            "leadEstimatedCostUsd": lead_estimate,
+            "combinedEstimatedCostUsd": combined,
             "resumedIncremental": [w["id"] for w in workers if w["incremental"] == "confirmed"],
             "resumedUnconfirmed": [w["id"] for w in workers if w["incremental"] == "unconfirmed"],
             "transcriptBytes": sum(worker["transcriptBytes"] for worker in workers),
@@ -6627,6 +6864,53 @@ def spend_text(tokens: Optional[float], cost: Optional[float]) -> str:
     return ", ".join(parts)
 
 
+def cost_text(worker: Dict[str, Any]) -> str:
+    if worker.get("costEstimated"):
+        return f"~{human_cost(worker['estimatedCostUsd'])}"
+    return human_cost(worker["costUsd"])
+
+
+def provider_cost_text(entry: Dict[str, Any]) -> str:
+    if entry["estimatedCostUsd"] is None:
+        return human_cost(entry["costUsd"])
+    estimate = f"~{human_cost(entry['estimatedCostUsd'])}"
+    return estimate if not entry["costUsd"] else f"{human_cost(entry['costUsd'])} {estimate}"
+
+
+def lead_spend_lines(report: Dict[str, Any]) -> List[str]:
+    spend = report.get("leadSpend")
+    spend = spend if isinstance(spend, dict) else {}
+    status = spend.get("status")
+    if status == "no-transcript":
+        return ["Lead spend: not recorded (no Claude transcript for this orchestration; "
+                "pass --session ID or --transcript PATH)."]
+    if status == "unsupported":
+        return [f"Lead spend: not read for {spend.get('provider')} leads."]
+    if status != "recorded":
+        return []
+    total = spend.get("total") or {}
+    parts = []
+    cost = total.get("listPriceEstimateUsd")
+    parts.append(f"~{human_cost(cost)} at list price" if cost is not None else "cost unknown")
+    parts.append(counted(total.get("responses") or 0, "response"))
+    models = sorted(spend.get("models") or {})
+    if models:
+        parts.append(listed(models))
+    window = spend.get("window") or {}
+    start, end = local_time(window.get("start")), local_time(window.get("end"))
+    if start and end:
+        parts.append(f"from the Claude transcript ({start.strftime('%H:%M')} to {end.strftime('%H:%M')})")
+    pieces = ["Lead spend: " + ", ".join(parts)]
+    totals = report.get("totals") or {}
+    workers_cost = summed([totals.get("costUsd"), totals.get("estimatedCostUsd")])
+    if workers_cost is not None:
+        mark = "~" if totals.get("estimatedCostUsd") is not None else ""
+        pieces.append(f"workers {mark}{human_cost(workers_cost)}")
+    if totals.get("combinedEstimatedCostUsd") is not None:
+        pieces.append(f"together ~{human_cost(totals['combinedEstimatedCostUsd'])}")
+    return ["; ".join(pieces) + "."]
+
+
 def value_text(value: Dict[str, Any]) -> str:
     labels = {"used": "used", "partial": "partly used", "discarded": "discarded"}
     parts = []
@@ -6702,8 +6986,12 @@ def render_markdown(report: Dict[str, Any]) -> str:
             span += finished.strftime(" to %H:%M" if finished.date() == started.date() else " to %Y-%m-%d %H:%M")
         heading.append(span)
     lines += [", ".join(heading), ""]
+    lead_block: List[str] = []
     if lead_text(report["lead"]):
-        lines += [f"Lead: {cell(lead_text(report['lead']))} planned the waves and wrote the prompts", ""]
+        lead_block.append(f"Lead: {cell(lead_text(report['lead']))} planned the waves and wrote the prompts")
+    lead_block += lead_spend_lines(report)
+    if lead_block:
+        lines += lead_block + [""]
     if report["why"]:
         lines += [f"Why: {cell(report['why'])}", ""]
     elif len(runs) == 1 and runs[0]["why"]:
@@ -6736,6 +7024,17 @@ def render_markdown(report: Dict[str, Any]) -> str:
         cost = "none reported"
     if totals["costNotReportedBy"]:
         cost += f"; {verb_for(totals['costNotReportedBy'], 'reports', 'report')} no cost"
+    if totals["costZeroBy"]:
+        cost += f"; {verb_for(totals['costZeroBy'], 'reports', 'report')} 0 (subscription)"
+    if totals["estimatedCostUsd"] is not None:
+        cost += (f"; ~{human_cost(totals['estimatedCostUsd'])} estimated at list price for "
+                 f"{listed(totals['estimatedBy'])} (no or zero reported cost)")
+    if totals["estimateUnknownFor"]:
+        cost += f"; no price for {listed(totals['estimateUnknownFor'])}"
+    if totals["noTokensFor"]:
+        cost += f"; {verb_for(totals['noTokensFor'], 'reports', 'report')} no tokens to estimate from"
+    if totals["estimateWithheldFor"]:
+        cost += f"; resumed {listed(totals['estimateWithheldFor'])} not estimated (running totals)"
     lines.append(f"- **Cost:** {cost}")
     if totals["resumedIncremental"]:
         lines.append(
@@ -6804,7 +7103,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
                 human_seconds(worker["durationSeconds"]),
                 human_count(worker["tokens"]),
                 human_count(worker["cachedTokens"]),
-                human_cost(worker["costUsd"]),
+                cost_text(worker),
             ]
             lines.append("| " + " | ".join(row) + " |")
         lines.append("")
@@ -6855,7 +7154,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
         for provider, entry in report["byProvider"].items():
             lines.append(
                 f"| {provider} | {entry['workers']} | {human_seconds(entry['seconds'])} | "
-                f"{human_count(entry['tokens'])} | {human_cost(entry['costUsd'])} |"
+                f"{human_count(entry['tokens'])} | {provider_cost_text(entry)} |"
             )
 
     follow = report["followUps"]
@@ -6897,7 +7196,8 @@ def render_markdown(report: Dict[str, Any]) -> str:
         lines += ["", "## Left to do", ""] + todo
 
     lines += ["", "---", ""]
-    note = "Tokens and cost are only what each CLI reported; nothing is estimated."
+    note = ("Tokens and cost are only what each CLI reported; figures marked `~` are list-price estimates "
+            "for workers that reported no cost or 0, never reported spend.")
     if "claude" in totals["costReportedBy"]:
         note += " Claude Code reports cost at API prices, so on a subscription that work used plan limits instead of money."
     lines.append(note)
@@ -6922,7 +7222,16 @@ def render_status(report: Dict[str, Any]) -> str:
         done = sum(worker["status"] == "succeeded" for worker in run["workers"])
         waves.append(f"{index}. {run['phase'] or 'wave'} {run['status']} ({done}/{len(run['workers'])})")
     lines.append("Waves: " + "; ".join(waves))
-    lines.append(f"Spent: {counted(totals['calls'], 'worker call')}, {spend_text(totals['tokens'], totals['costUsd'])}")
+    spent = f"Spent: {counted(totals['calls'], 'worker call')}, {spend_text(totals['tokens'], totals['costUsd'])}"
+    if totals["estimatedCostUsd"] is not None:
+        spent += (f"; ~{human_cost(totals['estimatedCostUsd'])} estimated at list price for "
+                  f"{listed(totals['estimatedBy'])} (no or zero reported cost)")
+    lead_spend = report.get("leadSpend") if isinstance(report.get("leadSpend"), dict) else {}
+    if lead_spend.get("status") == "recorded":
+        lead_cost = (lead_spend.get("total") or {}).get("listPriceEstimateUsd")
+        if lead_cost is not None:
+            spent += f"; lead ~{human_cost(lead_cost)}"
+    lines.append(spent)
     if report["journal"]:
         last = report["journal"][-1]
         lines.append(f"Plan changes: {len(report['journal'])}, last: {NOTE_KINDS[last['kind']].lower()} {last['text'][:90]}")
@@ -7255,12 +7564,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--write", type=Path, help=f"also save the report to this file; html defaults to {REPORT_PAGE_FILE} in the folder"
     )
     report_parser.add_argument("--no-open", action="store_true", help="with --format html, write the page without opening it")
+    report_parser.add_argument("--transcript", type=Path, help="the lead's Claude transcript to read its own spend from")
+    report_parser.add_argument("--session", help="the lead's Claude Code session id to read its own spend from")
     status_parser = subparsers.add_parser(
         "status", help="print a few lines on where an orchestration stands, to pick it up again"
     )
     status_parser.add_argument("runs", nargs="*", type=Path)
     status_parser.add_argument("--policy", type=Path)
     status_parser.add_argument("--format", choices=["text", "json"], default="text")
+    status_parser.add_argument("--transcript", type=Path, help="the lead's Claude transcript to read its own spend from")
+    status_parser.add_argument("--session", help="the lead's Claude Code session id to read its own spend from")
     wait_parser = subparsers.add_parser("wait", help="wait for running waves to finish")
     wait_parser.add_argument("folder", nargs="?", type=Path)
     wait_parser.add_argument("--timeout", type=int, default=DEFAULT_WAIT_SECONDS)
@@ -7379,7 +7692,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 0
         if args.command == "report":
             runs, folder = report_target(args.runs)
-            report = build_report(runs, folder)
+            report = build_report(runs, folder, args.transcript, args.session)
             if args.format == "html":
                 path = write_report_page(report, args.write or (folder or runs[-1]) / REPORT_PAGE_FILE)
                 opened = not args.no_open and open_page(path)
@@ -7396,7 +7709,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(text, end="")
             return 0
         if args.command == "status":
-            report = build_report(*report_target(args.runs))
+            report = build_report(*report_target(args.runs), args.transcript, args.session)
             if args.format == "json":
                 print(json.dumps(report, indent=2, ensure_ascii=False))
             else:

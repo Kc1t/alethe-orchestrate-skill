@@ -7,6 +7,7 @@ Alethe installs and updates the skill by that number.
 
 Fixed:
 
+- `gemini-4-argon` used the Batch price ($2/$10); Google's Standard price is $4/$20.
 - The playbooks editor keeps every routing preset: `routing.presets` holds Economy, Balanced and
   Performance next to the active one in `basedOn`, `roles` and `rules`, and the editor loads them
   back. Saving writes the preset last edited, not the last one viewed.
@@ -53,6 +54,15 @@ Changed:
 
 Added:
 
+- `prices.json` lists OpenCode models for `models` and `dry-run` estimates: 89 OpenCode Zen models
+  (`opencode/opencode/*`, from the Zen price table; free models at 0) and 23 OpenCode Go models
+  (`opencode/opencode-go/*`, from each model vendor's own price page; Go Plus and Go Teams share
+  them). Prices are the short-context tier and the list price before limited-time discounts. Go
+  models with no published price (Tencent Hy, contributor models) stay unknown.
+- `prices.json` covers every built-in provider: Claude Fable, newer Codex models, Gemini 4 and 3.8
+  for Agy (with its effort-suffixed names), Kimi K3 for the Kimi CLI and the Copilot model list at
+  each vendor's token price. Copilot bills premium requests, so its entries are a yardstick only;
+  MAI Code models and `auto` have no published token price.
 - OpenCode and Copilot are built-in providers: per-run deny rules (OpenCode through
   `OPENCODE_CONFIG_CONTENT` with `run --standalone`, Copilot through `--deny-tool` and
   `--excluded-tools`), subagents off, resume, denials in `permissionDenials`, OpenCode tokens and
@@ -87,6 +97,22 @@ Added:
   `costUsdReported` / `tokensReported`; when the earlier total is not in the report the worker is marked
   `incremental: "unconfirmed"` and nothing is estimated. New `totals.resumedIncremental` and
   `totals.resumedUnconfirmed`. `plan.json` now records `resume`.
+- `report` labels a list-price estimate next to the reported cost of workers whose CLI reported no cost or
+  0 (subscription plans such as opencode-go). `estimatedCostUsd` prices the tokens the CLI did report with
+  the `prices.json` rates (`estimatePriceKey`, per-worker `usage`); it is shown as `~$X` and totalled in
+  `totals.estimatedCostUsd` / `estimatedBy`, never mixed into `costUsd`. Labels that report only 0 are named
+  in `totals.costZeroBy` ("reports 0 (subscription)"). A missing model or rate stays `null`, listed in
+  `totals.estimateUnknownFor` ("no price for <worker>"); a resumed Agy worker is never priced twice.
+  A model with an effort suffix (`gemini-3.8-flash-high`) falls back to its base model's price when it
+  has none of its own. Workers whose CLI reports no tokens (Kimi, Copilot) are named in
+  `totals.noTokensFor` ("reports no tokens to estimate from") and resumed Agy workers in
+  `totals.estimateWithheldFor`, instead of "no price".
+- `report` and `status` also show the lead's own spend during the orchestration as a list-price estimate
+  read from the lead's Claude Code transcript, counted over the orchestration's window and never mixed into
+  reported worker spend (`leadSpend`, `totals.leadEstimatedCostUsd`,
+  `totals.combinedEstimatedCostUsd` = lead + workers). `new` records the Claude Code session behind a claude
+  lead; `--session ID` or `--transcript PATH` names one when it was not. No transcript, a non-Claude lead or
+  a missing price is said so (`not recorded` / `not read for <provider> leads` / `cost unknown`), never 0.
 
 ## 24 (2026-11-04)
 
