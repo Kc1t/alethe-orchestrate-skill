@@ -210,6 +210,29 @@ rejected unless both plan `allowUnsafe: true` and saved policy `trust.allowUnsaf
 Only the user can authorize the policy exception; the plan cannot grant it. Checks include
 flag/value pairs, `--flag=value`, config overrides and substituted arguments.
 
+### Rovo CLI example
+
+Atlassian [documents the non-interactive command](https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta)
+as `rovo run [instruction]`. Follow [onboarding](onboarding.md) first. Only use this example if
+`rovo run --help` on the installed version confirms a non-interactive instruction argument.
+Record the actual check and date in place of the placeholder. Merge the entry into the user's
+existing `adapters` and add `rovo` to `providers` after approval.
+
+```yaml
+adapters:
+  rovo:
+    command: rovo
+    args: [run]
+    promptTransport: argument
+    outputFormat: text
+    checked: "REPLACE with the help command and date after verification"
+```
+
+For a writing phase, set `provider: "rovo"` and `isolate: true` on the worker.
+The runner appends the whole task as one argument after `run`. Leave model and effort unset
+for this entry. Check the default-model warning in `dry-run` and confirm the cost before
+running. Choose a task that can finish without interactive approval.
+
 ## Unsupported MCP features
 
 Plain CLI workers do not appear on Alethe's orchestration board. The runner cannot provide live
