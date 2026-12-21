@@ -1106,12 +1106,14 @@ CLAUDE_PROBE_MODEL = "haiku"
 CLAUDE_PROBE_SECONDS = 120
 CLAUDE_PROBE_PROMPT = "Reply with OK."
 AGY_PROBE_SECONDS = 90
+OPENCODE_PROBE_SECONDS = 20
+OPENCODE_LIMITS_PATH = "/api/experimental/usage/limits"
 CODEX_TAIL_BYTES = 256 * 1024
 CODEX_ROLLOUT_SCAN = 20
 TOKENS_PER_MILLION = 1000000
 # A provider has the ones its plan reports: ChatGPT Go gives Codex only a 30-day window.
 MAIN_QUOTA_WINDOWS = ("5h", "week", "month")
-QUOTA_PROVIDERS = ("claude", "codex", "agy")
+QUOTA_PROVIDERS = ("claude", "codex", "agy", "opencode")
 CLAUDE_QUOTA_WINDOWS = {"five_hour": "5h", "seven_day": "week", "seven_day_opus": "opus", "opus": "opus"}
 CODEX_QUOTA_WINDOWS = {300: "5h", 10080: "week", 43200: "month"}
 AGY_QUOTA_WINDOWS = {
@@ -1120,6 +1122,14 @@ AGY_QUOTA_WINDOWS = {
     "gemini-argon-wtu-weekly": "argon",
     "3p-5h": "3p-5h",
     "3p-weekly": "3p-week",
+}
+OPENCODE_QUOTA_WINDOWS = {"rolling": "5h", "weekly": "week", "monthly": "month"}
+QUOTA_MISSING_HINTS = {
+    "claude": "no Claude worker has reported a rate_limit_event yet; run usage --refresh-claude",
+    "codex": "no rate_limits in the newest ~/.codex session files",
+    "agy": "run usage --refresh-agy",
+    "opencode": "opencode api GET /api/experimental/usage/limits returned no OpenCode Go limits; "
+                "sign in with opencode auth login, provider OpenCode, method OpenCode account",
 }
 AGY_THIRD_PARTY_MODELS = ("claude", "opus", "sonnet", "haiku", "gpt")
 TOKEN_PARTS = ("inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens")
@@ -1222,6 +1232,44 @@ def agy_quota(values: Sequence[Any], observed_at: str) -> Optional[Dict[str, Any
     if not windows:
         return None
     return {"provider": "agy", "windows": windows, "observedAt": observed_at, "source": "agy -p /usage"}
+
+
+def opencode_quota(value: Any, observed_at: str) -> Optional[Dict[str, Any]]:
+    data = value.get("data") if isinstance(value, dict) else None
+    go = data.get("go") if isinstance(data, dict) else None
+    if not isinstance(go, dict):
+        return None
+    windows = {}
+    for key, name in OPENCODE_QUOTA_WINDOWS.items():
+        meter = go.get(key)
+        if not isinstance(meter, dict):
+            continue
+        reset = number(meter.get("resetsAt"))
+        percent = 100 if meter.get("limited") is True else meter.get("percent")
+        window = quota_window(percent, reset / 1000 if reset is not None else None)
+        if window:
+            windows[name] = window
+    if not windows:
+        return None
+    return {"provider": "opencode", "windows": windows, "observedAt": observed_at, "source": f"opencode api GET {OPENCODE_LIMITS_PATH}"}
+
+
+def read_opencode_quota() -> Optional[Dict[str, Any]]:
+    executable = shutil.which("opencode")
+    if not executable or os.environ.get("ALETHE_OPENCODE_QUOTA", "").lower() in ("0", "off", "false"):
+        return None
+    try:
+        completed = subprocess.run([*launch_command(executable), "api", "GET", OPENCODE_LIMITS_PATH],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=OPENCODE_PROBE_SECONDS)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if completed.returncode != 0:
+        return None
+    try:
+        value = json.loads(completed.stdout.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+    return opencode_quota(value, now_iso())
 
 
 def codex_home() -> Path:
@@ -1360,6 +1408,7 @@ def usage_payload(
     current = now or dt.datetime.now(dt.timezone.utc)
     if refresh:
         save_usage(policy_path, codex_quota())
+        save_usage(policy_path, read_opencode_quota())
     threshold, stop = quota_thresholds(policy_path)
     readings = saved_usage(policy_path) if readings is None else readings
     providers = {}
@@ -1384,6 +1433,9 @@ def usage_payload(
             "low": any(window["low"] for window in main), "blocked": any(window["blocked"] for window in main),
             "stale": age is None or age > USAGE_STALE_MINUTES, "source": reading.get("source"),
             "missing": not windows, "reset": any(window["reset"] for window in windows.values())}
+        if not windows:
+            providers[provider]["missingMeans"] = "no quota reading; this is not whether the CLI is installed (see probe)"
+            providers[provider]["missingReason"] = QUOTA_MISSING_HINTS.get(provider, f"Alethe has no quota reader for {provider}")
     return {"version": 1, "criticalThreshold": threshold, "stopAt": stop,
             "cachePath": str(policy_path.with_name(USAGE_FILE)), "providers": providers}
 
@@ -1617,7 +1669,7 @@ def usage_summary(payload: Dict[str, Any]) -> List[str]:
             reset = timestamp(window["resetsAt"]).astimezone().strftime("%H:%M")
             parts.append(f"{name} {window['usedPercent']:g}% (reset passed)" if window["reset"]
                          else f"{name} {window['usedPercent']:g}% (resets {reset})")
-        detail = "; ".join(parts) if parts else "no reading"
+        detail = "; ".join(parts) if parts else "no quota reading (not whether the CLI is installed)"
         flags = [name for name in ("low", "blocked", "stale") if reading[name]]
         lines.append(f"Usage {provider}: {detail}" + (f" [{', '.join(flags)}]" if flags else ""))
     return lines
@@ -1627,6 +1679,8 @@ def worker_quota(provider: str, values: Sequence[Any], policy_path: Path) -> Opt
     quota = claude_quota(values, now_iso()) if provider == "claude" else None
     if provider == "codex":
         quota = codex_quota(extract_session(values))
+    if provider == "opencode":
+        quota = read_opencode_quota()
     save_usage(policy_path, quota)
     return quota
 
@@ -5501,15 +5555,16 @@ def passive_usage(
     return usage, bool(transition)
 
 
-PASSIVE_PROVIDER_LABELS = {"codex": "Codex", "claude": "Claude", "agy": "Antigravity"}
+PASSIVE_PROVIDER_LABELS = {"codex": "Codex", "claude": "Claude", "agy": "Antigravity", "opencode": "OpenCode"}
 
 
 def passive_quota_providers(usage: Dict[str, Any]) -> List[str]:
-    """Codex and Claude always; Antigravity only once it has a reading, so it adds no noise without it."""
+    """Codex and Claude always; Antigravity and OpenCode only once they have a reading, so they add no noise without it."""
     providers = ["codex", "claude"]
-    agy = usage["providers"].get("agy")
-    if agy and not agy["missing"]:
-        providers.append("agy")
+    for provider in ("agy", "opencode"):
+        reading = usage["providers"].get(provider)
+        if reading and not reading["missing"]:
+            providers.append(provider)
     return providers
 
 

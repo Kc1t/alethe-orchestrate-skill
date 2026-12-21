@@ -29,6 +29,7 @@ class EditorTest(unittest.TestCase):
         self.policy = self.root / "policy.json"
         patcher = mock.patch.dict(os.environ, {
             "CODEX_HOME": str(self.root / "codex"),
+            "ALETHE_OPENCODE_QUOTA": "off",
             "ALETHE_ORCHESTRATE_POLICY": str(self.policy),
             "ALETHE_ORCHESTRATE_PLAYBOOKS": str(self.root / "alethe-playbooks.yaml"),
         })

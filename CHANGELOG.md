@@ -5,7 +5,21 @@ Alethe installs and updates the skill by that number.
 
 ## Unreleased
 
+Added:
+
+- OpenCode Go quota: every `usage` (and every finished OpenCode worker) reads the local
+  `opencode api GET /api/experimental/usage/limits`, with zero tokens, and maps `rolling` to `5h`,
+  `weekly` to `week` and `monthly` to `month`. OpenCode then counts in quota guards, `quotaForecast`
+  and passive mode like Codex and Claude, instead of being unknown on every wave. It needs an OpenCode
+  account sign-in (`opencode auth login`, provider OpenCode, method OpenCode account); the Go API key
+  alone returns no limits. `ALETHE_OPENCODE_QUOTA=off` skips the call.
+
 Fixed:
+
+- `usage` said only `missing: true` for a provider with no quota reading, which a lead read as
+  "not installed" and routed work away from an installed CLI. A missing reading now carries
+  `missingMeans` (no quota reading, not whether the CLI is installed; see `probe`) and
+  `missingReason` (what to run or sign in to), and the summary line says "no quota reading".
 
 - The playbooks editor keeps every routing preset: `routing.presets` holds Economy, Balanced and
   Performance next to the active one in `basedOn`, `roles` and `rules`, and the editor loads them

@@ -25,6 +25,7 @@ spec.loader.exec_module(r)
 QUOTA_HOME = tempfile.TemporaryDirectory(prefix="quota-home-")
 QUOTA_ENVIRONMENT = mock.patch.dict(os.environ, {
     "CODEX_HOME": str(Path(QUOTA_HOME.name) / "codex"),
+    "ALETHE_OPENCODE_QUOTA": "off",
     "ALETHE_ORCHESTRATE_POLICY": str(Path(QUOTA_HOME.name) / "policy.json"),
 })
 
