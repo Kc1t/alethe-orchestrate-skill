@@ -7,6 +7,12 @@ Alethe installs and updates the skill by that number.
 
 Fixed:
 
+- `usage` said only `missing: true` for a provider with no quota reading, which a lead read as
+  "not installed" and routed work away from an installed CLI. A missing reading now carries
+  `missingMeans` (no quota reading, not whether the CLI is installed; see `probe`) and
+  `missingReason` (what to run or sign in to; for OpenCode the actual cause: not on PATH, no account
+  sign-in, no Go subscription, a timeout or a CLI without the limits route), and the summary line
+  says "no quota reading".
 - The playbooks editor keeps every routing preset: `routing.presets` holds Economy, Balanced and
   Performance next to the active one in `basedOn`, `roles` and `rules`, and the editor loads them
   back. Saving writes the preset last edited, not the last one viewed.
@@ -53,6 +59,13 @@ Changed:
 
 Added:
 
+- OpenCode Go quota: every `usage` (and every finished OpenCode worker) reads the local
+  `opencode api GET /api/experimental/usage/limits`, with zero tokens, and maps `rolling` to `5h`,
+  `weekly` to `week` and `monthly` to `month`. OpenCode then counts in quota guards, `quotaForecast`
+  and passive mode like Codex and Claude, and the playbooks editor shows it, instead of being unknown
+  on every wave. It needs an OpenCode account sign-in (`opencode auth login`, provider OpenCode,
+  method OpenCode account); the Go API key alone returns no limits. `ALETHE_OPENCODE_QUOTA=off`
+  skips the call.
 - OpenCode and Copilot are built-in providers: per-run deny rules (OpenCode through
   `OPENCODE_CONFIG_CONTENT` with `run --standalone`, Copilot through `--deny-tool` and
   `--excluded-tools`), subagents off, resume, denials in `permissionDenials`, OpenCode tokens and

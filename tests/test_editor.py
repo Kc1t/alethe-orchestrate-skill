@@ -29,6 +29,7 @@ class EditorTest(unittest.TestCase):
         self.policy = self.root / "policy.json"
         patcher = mock.patch.dict(os.environ, {
             "CODEX_HOME": str(self.root / "codex"),
+            "ALETHE_OPENCODE_QUOTA": "off",
             "ALETHE_ORCHESTRATE_POLICY": str(self.policy),
             "ALETHE_ORCHESTRATE_PLAYBOOKS": str(self.root / "alethe-playbooks.yaml"),
         })
@@ -110,6 +111,74 @@ console.log(JSON.stringify(traceSection({ nodes: [node], sim: { reached: new Set
         yaml, usage, _ = self.blocks(target.read_text(encoding="utf-8"))
         self.assertEqual(yaml, runner.bundled_playbooks_path().read_text(encoding="utf-8").rstrip("\n"))
         self.assertEqual(usage, {"claude": {"short": 26, "week": 69, "opus": 0, "reset": 49, "expires": None}})
+
+    def write_playbooks_with_opencode(self):
+        copy = Path(os.environ["ALETHE_ORCHESTRATE_PLAYBOOKS"])
+        text = runner.bundled_playbooks_path().read_text(encoding="utf-8")
+        copy.write_text(text.replace("providers: [claude, codex]", "providers: [claude, codex, opencode]", 1),
+                        encoding="utf-8")
+
+    def test_editor_emits_opencode_short_week_and_month_from_a_saved_go_reading(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        self.write_playbooks_with_opencode()
+        for reading in (
+            {"provider": "claude", "source": "fixture", "observedAt": now.isoformat(), "windows": {
+                "5h": {"usedPercent": 26.4, "resetsAt": (now + dt.timedelta(hours=2)).isoformat()},
+                "week": {"usedPercent": 69, "resetsAt": (now + dt.timedelta(hours=48, minutes=30)).isoformat()}}},
+            {"provider": "opencode", "source": "fixture", "observedAt": now.isoformat(), "windows": {
+                "5h": {"usedPercent": 31.4, "resetsAt": (now + dt.timedelta(hours=3)).isoformat()},
+                "week": {"usedPercent": 54, "resetsAt": (now + dt.timedelta(days=4, minutes=30)).isoformat()},
+                "month": {"usedPercent": 72, "resetsAt": (now + dt.timedelta(days=20)).isoformat()}}},
+        ):
+            runner.save_usage(self.policy, reading)
+        target = self.root / "out" / "page.html"
+        with mock.patch.object(runner, "open_page") as browser:
+            code, out, err = self.call("editor", "--no-open", "--out", target, "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        browser.assert_not_called()
+        self.assertEqual(json.loads(out)["liveUsage"], ["claude", "opencode"])
+        _, usage, _ = self.blocks(target.read_text(encoding="utf-8"))
+        self.assertEqual(usage["opencode"], {"short": 31, "week": 54, "month": 72, "reset": 97, "expires": None})
+
+    def test_editor_leaves_opencode_out_of_live_usage_without_a_reading(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        self.write_playbooks_with_opencode()
+        runner.save_usage(self.policy, {"provider": "claude", "source": "fixture", "observedAt": now.isoformat(), "windows": {
+            "5h": {"usedPercent": 26.4, "resetsAt": (now + dt.timedelta(hours=2)).isoformat()},
+            "week": {"usedPercent": 69, "resetsAt": (now + dt.timedelta(hours=48, minutes=30)).isoformat()}}})
+        with mock.patch.object(runner, "open_page") as browser:
+            code, out, err = self.call("editor", "--no-open", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        browser.assert_not_called()
+        self.assertEqual(json.loads(out)["liveUsage"], ["claude"])
+        _, usage, _ = self.blocks(self.policy.with_name(runner.EDITOR_FILE).read_text(encoding="utf-8"))
+        self.assertNotIn("opencode", usage)
+
+    def test_template_draws_opencode_like_codex_with_a_month_window(self):
+        page = TEMPLATE.read_text(encoding="utf-8")
+        entries = {found.group(1): found.group(0)
+                   for found in re.finditer(r"^  (codex|opencode): \{$.*?^  \},$", page, re.S | re.M)}
+        codex, opencode = entries["codex"], entries["opencode"]
+        self.assertIn("label: 'OpenCode'", opencode)
+        self.assertIn(re.search(r"windows: \[.*?\],", codex, re.S).group(0), opencode)
+        self.assertIn("...(state.providers.includes('opencode') ? ['opencode-5h-above:80', "
+                      "'opencode-week-above:80'] : []),", page)
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_quota_rule_text_names_the_opencode_windows_and_label(self):
+        page = TEMPLATE.read_text(encoding="utf-8")
+        script = self.root / "opencode-text.js"
+        script.write_text(
+            page[page.index("const PROVIDERS = {"):page.index("const ROUTES = {")]
+            + page[page.index("const AGENTS = Object.fromEntries"):page.index("const modelIdOf")]
+            + page[page.index("const PID = Object.keys(PROVIDERS)"):page.index("const condList = (c) =>")]
+            + "\nprocess.stdout.write(JSON.stringify(['opencode-5h-above:80', 'opencode-week-above:80', "
+              "'opencode-month-above:60', 'opencode-low', 'opencode-spare'].map(condLabel)))\n",
+            encoding="utf-8")
+        completed = subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(completed.stdout), [
+            "OpenCode 5h over 80%", "OpenCode week over 80%", "OpenCode month over 60%",
+            "OpenCode low", "OpenCode quota would be lost"])
 
     def test_editor_prefers_the_user_copy_escapes_script_ends_and_opens_the_page(self):
         copy = Path(os.environ["ALETHE_ORCHESTRATE_PLAYBOOKS"])
