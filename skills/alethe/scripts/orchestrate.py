@@ -1128,8 +1128,17 @@ QUOTA_MISSING_HINTS = {
     "claude": "no Claude worker has reported a rate_limit_event yet; run usage --refresh-claude",
     "codex": "no rate_limits in the newest ~/.codex session files",
     "agy": "run usage --refresh-agy",
-    "opencode": "opencode api GET /api/experimental/usage/limits returned no OpenCode Go limits; "
-                "sign in with opencode auth login, provider OpenCode, method OpenCode account",
+    "opencode": "run usage to read the OpenCode Go limits",
+}
+OPENCODE_MISSING_REASONS = {
+    "not-installed": "opencode is not on PATH",
+    "disabled": "ALETHE_OPENCODE_QUOTA is off",
+    "timeout": f"opencode api did not answer within {OPENCODE_PROBE_SECONDS} seconds",
+    "failed": "opencode api failed; the limits route needs opencode 2.x",
+    "invalid": "opencode api printed no usage limits JSON",
+    "no-sign-in": "no OpenCode account sign-in: run opencode auth login, provider OpenCode, method OpenCode account "
+                  "(the Go API key alone returns no limits)",
+    "no-go": "the signed-in OpenCode workspace has no OpenCode Go subscription",
 }
 AGY_THIRD_PARTY_MODELS = ("claude", "opus", "sonnet", "haiku", "gpt")
 TOKEN_PARTS = ("inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens")
@@ -1254,22 +1263,36 @@ def opencode_quota(value: Any, observed_at: str) -> Optional[Dict[str, Any]]:
     return {"provider": "opencode", "windows": windows, "observedAt": observed_at, "source": f"opencode api GET {OPENCODE_LIMITS_PATH}"}
 
 
-def read_opencode_quota() -> Optional[Dict[str, Any]]:
+def read_opencode_quota_with_reason() -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    if os.environ.get("ALETHE_OPENCODE_QUOTA", "").lower() in ("0", "off", "false"):
+        return None, "disabled"
     executable = shutil.which("opencode")
-    if not executable or os.environ.get("ALETHE_OPENCODE_QUOTA", "").lower() in ("0", "off", "false"):
-        return None
+    if not executable:
+        return None, "not-installed"
     try:
         completed = subprocess.run([*launch_command(executable), "api", "GET", OPENCODE_LIMITS_PATH],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=OPENCODE_PROBE_SECONDS)
-    except (subprocess.TimeoutExpired, OSError):
-        return None
+    except subprocess.TimeoutExpired:
+        return None, "timeout"
+    except OSError:
+        return None, "failed"
     if completed.returncode != 0:
-        return None
+        return None, "failed"
     try:
         value = json.loads(completed.stdout.decode("utf-8", errors="replace"))
     except ValueError:
-        return None
-    return opencode_quota(value, now_iso())
+        return None, "invalid"
+    data = value.get("data", {}) if isinstance(value, dict) else {}
+    if data is None:
+        return None, "no-sign-in"
+    if isinstance(data, dict) and "workspace" in data and not isinstance(data.get("go"), dict):
+        return None, "no-go"
+    quota = opencode_quota(value, now_iso())
+    return quota, None if quota else "invalid"
+
+
+def read_opencode_quota() -> Optional[Dict[str, Any]]:
+    return read_opencode_quota_with_reason()[0]
 
 
 def codex_home() -> Path:
@@ -1406,9 +1429,11 @@ def usage_payload(
     readings: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     current = now or dt.datetime.now(dt.timezone.utc)
+    opencode_missing = None
     if refresh:
         save_usage(policy_path, codex_quota())
-        save_usage(policy_path, read_opencode_quota())
+        opencode_reading, opencode_missing = read_opencode_quota_with_reason()
+        save_usage(policy_path, opencode_reading)
     threshold, stop = quota_thresholds(policy_path)
     readings = saved_usage(policy_path) if readings is None else readings
     providers = {}
@@ -1435,7 +1460,10 @@ def usage_payload(
             "missing": not windows, "reset": any(window["reset"] for window in windows.values())}
         if not windows:
             providers[provider]["missingMeans"] = "no quota reading; this is not whether the CLI is installed (see probe)"
-            providers[provider]["missingReason"] = QUOTA_MISSING_HINTS.get(provider, f"Alethe has no quota reader for {provider}")
+            hint = QUOTA_MISSING_HINTS.get(provider, f"Alethe has no quota reader for {provider}")
+            if provider == "opencode" and opencode_missing:
+                hint = OPENCODE_MISSING_REASONS[opencode_missing]
+            providers[provider]["missingReason"] = hint
     return {"version": 1, "criticalThreshold": threshold, "stopAt": stop,
             "cachePath": str(policy_path.with_name(USAGE_FILE)), "providers": providers}
 

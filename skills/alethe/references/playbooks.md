@@ -200,7 +200,8 @@ include anything else that used the account during the wave, so they overstate r
 understate. `dry-run` turns the recent ones into `quotaForecast`: the median per worker of the same
 model, or of the provider when the model has fewer than two, summed over the wave's workers. Fewer
 than two samples leave it unknown.
-Antigravity and Kimi readings still need Alethe or the user; other providers need the user.
+Antigravity and Kimi readings still need Alethe or the user; OpenCode Go is read on every `usage`
+(`ALETHE_OPENCODE_QUOTA=off` skips it); other providers need the user.
 Missing or stale data is unknown, not evidence of spare quota or available capacity.
 
 ## Spare quota

@@ -250,6 +250,25 @@ class QuotaGuardTest(unittest.TestCase):
         self.assertIn("OpenCode account", opencode["missingReason"])
         self.assertIn("not whether the CLI is installed", opencode["missingMeans"])
 
+    def test_opencode_workspace_without_go_says_so(self):
+        opencode = self.opencode_usage({"workspace": {"id": "wrk", "usageURL": "https://example.test"}, "budgets": []})
+        self.assertTrue(opencode["missing"])
+        self.assertIn("no OpenCode Go subscription", opencode["missingReason"])
+
+    def test_opencode_not_on_path_is_not_told_to_sign_in(self):
+        with mock.patch.dict(os.environ, {"ALETHE_OPENCODE_QUOTA": "on"}), \
+             mock.patch.object(runner.shutil, "which", return_value=None):
+            code, out, err = self.call("usage", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        reason = json.loads(out)["providers"]["opencode"]["missingReason"]
+        self.assertEqual(reason, "opencode is not on PATH")
+
+    def test_opencode_cli_without_the_limits_route_fails_with_a_reason(self):
+        with mock.patch.dict(os.environ, {"ALETHE_OPENCODE_QUOTA": "on"}), \
+             mock.patch.object(runner.shutil, "which", side_effect=lambda name: sys.executable if name == "opencode" else None), \
+             mock.patch.object(runner, "launch_command", return_value=[sys.executable, "-c", "raise SystemExit(2)"]):
+            self.assertEqual(runner.read_opencode_quota_with_reason(), (None, "failed"))
+
     def test_opencode_quota_off_never_starts_the_cli(self):
         with mock.patch.object(runner.subprocess, "run") as run:
             self.assertIsNone(runner.read_opencode_quota())
@@ -261,6 +280,7 @@ class QuotaGuardTest(unittest.TestCase):
         providers = json.loads(out)["providers"]
         self.assertIn("refresh-agy", providers["agy"]["missingReason"])
         self.assertEqual(providers["kimi"]["missingReason"], "Alethe has no quota reader for kimi")
+        self.assertEqual(providers["opencode"]["missingReason"], "ALETHE_OPENCODE_QUOTA is off")
         self.assertIn("no quota reading (not whether the CLI is installed)", "\n".join(runner.usage_summary(json.loads(out))))
 
 
