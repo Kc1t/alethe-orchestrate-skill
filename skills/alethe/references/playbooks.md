@@ -178,7 +178,7 @@ both `validate` and `dry-run` warn even when an effort is set.
 | `codex` | `5h`, `week`; `month` alone on ChatGPT Go | week, or month on Go |
 | `agy` | `gemini`, `claude` (plus `gpt`) | none |
 | `kimi` | `5h`, `week` (plus `month`) | week |
-| `opencode` | `credits` | monthly credits |
+| `opencode` | `5h`, `week`, `month` (OpenCode Go, from `opencode api`) | week |
 | `kiro` | `credits` | monthly credits |
 | `copilot` | `premium` | monthly premium requests |
 | `gemini` | `day` | none |

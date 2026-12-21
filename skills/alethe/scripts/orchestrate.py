@@ -1449,6 +1449,7 @@ EDITOR_WINDOWS = {
     "claude": {"5h": "short", "week": "week", "opus": "opus"},
     "codex": {"5h": "short", "week": "week", "month": "month"},
     "agy": {"5h": "short", "week": "week", "argon": "argon"},
+    "opencode": {"5h": "short", "week": "week", "month": "month"},
 }
 
 
