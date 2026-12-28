@@ -32,7 +32,7 @@ class SecurityTest(unittest.TestCase):
         self.home = self.root / "orchestrations"
         self.policy = self.root / "policy.json"
         environment = mock.patch.dict(os.environ, {
-            "CLAUDE_CONFIG_DIR": str(self.root / "claude"), "CODEX_HOME": str(self.root / "codex"),
+            "CLAUDE_CONFIG_DIR": str(self.root / "claude"), "CODEX_HOME": str(self.root / "codex"), "ALETHE_OPENCODE_QUOTA": "off",
             "ALETHE_ORCHESTRATE_POLICY": str(self.policy), "ALETHE_ORCHESTRATE_HOME": str(self.home),
             "ALETHE_ORCHESTRATE_PLAYBOOKS": str(self.root / "playbooks.yaml"),
             "CLAUDE_CODE_SESSION_ID": "", "ALETHE_SESSION": "",

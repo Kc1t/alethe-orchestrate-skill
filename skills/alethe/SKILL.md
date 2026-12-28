@@ -211,7 +211,12 @@ Never let a provider run out, under every goal, profile and runner strategy, ask
 every wave:
 
 1. Run `scripts/orchestrate.py usage`. Codex readings come from its session files, Claude readings
-   from each Claude worker's `rate_limit_event`, and Antigravity (`agy`) readings from `agy -p /usage`.
+   from each Claude worker's `rate_limit_event`, Antigravity (`agy`) readings from `agy -p /usage`, and
+   OpenCode Go readings from the local `opencode api GET /api/experimental/usage/limits` on every
+   `usage` (zero tokens; `rolling` is `5h`, `weekly` is `week`, `monthly` is `month`). It needs an
+   OpenCode account sign-in (`opencode auth login`, provider OpenCode, method OpenCode account); the
+   Go API key alone returns no limits. `missing: true` means no quota reading, never that the CLI is
+   not installed: `probe` answers that, and `missingReason` says what to do.
    When the plan or you use Claude and its reading is missing or stale (>30 minutes), run
    `usage --refresh-claude`, a one-line Haiku call. When the plan uses `agy` and its reading is
    missing or stale (>30 minutes), run `usage --refresh-agy` (zero tokens); it checks `5h` and

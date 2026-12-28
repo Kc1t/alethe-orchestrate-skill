@@ -29,6 +29,7 @@ class ReportPageTest(unittest.TestCase):
         self.addCleanup(os.chdir, previous)
         patcher = mock.patch.dict(os.environ, {
             "CODEX_HOME": str(self.root / "codex"),
+            "ALETHE_OPENCODE_QUOTA": "off",
             "ALETHE_ORCHESTRATE_POLICY": str(self.root / "policy.json"),
             "ALETHE_ORCHESTRATE_HOME": str(self.root / "orchestrations"),
             "ALETHE_ORCHESTRATE_PLAYBOOKS": str(self.root / "alethe-playbooks.yaml"),

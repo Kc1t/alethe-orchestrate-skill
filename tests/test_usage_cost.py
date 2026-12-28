@@ -29,6 +29,7 @@ class UsageCostTest(unittest.TestCase):
         self.codex.mkdir()
         patcher = mock.patch.dict(os.environ, {
             "CODEX_HOME": str(self.codex),
+            "ALETHE_OPENCODE_QUOTA": "off",
             "ALETHE_ORCHESTRATE_POLICY": str(self.policy),
             "ALETHE_ORCHESTRATE_HOME": str(self.root / "orchestrations"),
             "ALETHE_ORCHESTRATE_PLAYBOOKS": str(self.root / "alethe-playbooks.yaml"),

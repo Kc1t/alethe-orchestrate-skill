@@ -31,6 +31,7 @@ class QuotaGuardTest(unittest.TestCase):
         self.codex.mkdir()
         patcher = mock.patch.dict(os.environ, {
             "CODEX_HOME": str(self.codex),
+            "ALETHE_OPENCODE_QUOTA": "off",
             "ALETHE_ORCHESTRATE_POLICY": str(self.policy),
             "ALETHE_ORCHESTRATE_HOME": str(self.root / "orchestrations"),
             "ALETHE_ORCHESTRATE_PLAYBOOKS": str(self.root / "alethe-playbooks.yaml"),
@@ -215,6 +216,72 @@ class QuotaGuardTest(unittest.TestCase):
             code, out, err = self.call("usage", "--refresh-agy", "--policy", self.policy)
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["providers"]["agy"]["windows"]["5h"]["usedPercent"], 86)
+
+    def opencode_answer(self, data):
+        script = self.root / "opencode_limits.py"
+        script.write_text("import json\nprint(json.dumps(" + repr({"location": {"directory": "/x"}, "data": data}) + "))\n",
+                          encoding="utf-8")
+        return [sys.executable, str(script)]
+
+    def opencode_usage(self, data):
+        with mock.patch.dict(os.environ, {"ALETHE_OPENCODE_QUOTA": "on"}), \
+             mock.patch.object(runner.shutil, "which", side_effect=lambda name: sys.executable if name == "opencode" else None), \
+             mock.patch.object(runner, "launch_command", return_value=self.opencode_answer(data)):
+            code, out, err = self.call("usage", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        return json.loads(out)["providers"]["opencode"]
+
+    def test_usage_reads_opencode_go_limits_from_the_local_server(self):
+        resets = int((self.now + dt.timedelta(hours=5)).timestamp() * 1000)
+        meter = lambda percent, limited=False: {"percent": percent, "limited": limited, "resetsAt": resets}
+        opencode = self.opencode_usage({"workspace": {"id": "wrk", "usageURL": "https://example.test"}, "budgets": [],
+                                        "go": {"rolling": meter(12), "weekly": meter(3, True), "monthly": meter(34)}})
+        self.assertFalse(opencode["missing"])
+        self.assertEqual(opencode["windows"]["5h"]["usedPercent"], 12)
+        self.assertEqual(opencode["windows"]["week"]["usedPercent"], 100)
+        self.assertTrue(opencode["windows"]["week"]["blocked"])
+        self.assertEqual(opencode["windows"]["month"]["usedPercent"], 34)
+        self.assertEqual(runner.timestamp(opencode["windows"]["5h"]["resetsAt"]).timestamp(), resets / 1000)
+        self.assertNotIn("missingReason", opencode)
+
+    def test_opencode_without_an_account_sign_in_says_why_it_has_no_reading(self):
+        opencode = self.opencode_usage(None)
+        self.assertTrue(opencode["missing"])
+        self.assertIn("OpenCode account", opencode["missingReason"])
+        self.assertIn("not whether the CLI is installed", opencode["missingMeans"])
+
+    def test_opencode_workspace_without_go_says_so(self):
+        opencode = self.opencode_usage({"workspace": {"id": "wrk", "usageURL": "https://example.test"}, "budgets": []})
+        self.assertTrue(opencode["missing"])
+        self.assertIn("no OpenCode Go subscription", opencode["missingReason"])
+
+    def test_opencode_not_on_path_is_not_told_to_sign_in(self):
+        with mock.patch.dict(os.environ, {"ALETHE_OPENCODE_QUOTA": "on"}), \
+             mock.patch.object(runner.shutil, "which", return_value=None):
+            code, out, err = self.call("usage", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        reason = json.loads(out)["providers"]["opencode"]["missingReason"]
+        self.assertEqual(reason, "opencode is not on PATH")
+
+    def test_opencode_cli_without_the_limits_route_fails_with_a_reason(self):
+        with mock.patch.dict(os.environ, {"ALETHE_OPENCODE_QUOTA": "on"}), \
+             mock.patch.object(runner.shutil, "which", side_effect=lambda name: sys.executable if name == "opencode" else None), \
+             mock.patch.object(runner, "launch_command", return_value=[sys.executable, "-c", "raise SystemExit(2)"]):
+            self.assertEqual(runner.read_opencode_quota_with_reason(), (None, "failed"))
+
+    def test_opencode_quota_off_never_starts_the_cli(self):
+        with mock.patch.object(runner.subprocess, "run") as run:
+            self.assertIsNone(runner.read_opencode_quota())
+        run.assert_not_called()
+
+    def test_every_missing_reading_names_its_reason(self):
+        code, out, err = self.call("usage", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        providers = json.loads(out)["providers"]
+        self.assertIn("refresh-agy", providers["agy"]["missingReason"])
+        self.assertEqual(providers["kimi"]["missingReason"], "Alethe has no quota reader for kimi")
+        self.assertEqual(providers["opencode"]["missingReason"], "ALETHE_OPENCODE_QUOTA is off")
+        self.assertIn("no quota reading (not whether the CLI is installed)", "\n".join(runner.usage_summary(json.loads(out))))
 
 
 if __name__ == "__main__":

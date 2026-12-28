@@ -33,7 +33,7 @@ class PassiveTest(unittest.TestCase):
         self.now = dt.datetime(2026, 11, 3, 12, tzinfo=dt.timezone.utc).timestamp()
         patcher = mock.patch.dict(os.environ, {
             "ALETHE_ORCHESTRATE_HOME": str(self.home), "ALETHE_ORCHESTRATE_POLICY": str(self.policy),
-            "CLAUDE_CONFIG_DIR": str(self.root / "claude"), "CODEX_HOME": str(self.root / "codex"),
+            "CLAUDE_CONFIG_DIR": str(self.root / "claude"), "CODEX_HOME": str(self.root / "codex"), "ALETHE_OPENCODE_QUOTA": "off",
             "ALETHE_PASSIVE": "1", "ALETHE_ORCHESTRATE_WORKER": "0",
             "CLAUDE_CODE_SESSION_ID": "", "ALETHE_SESSION": "",
         })

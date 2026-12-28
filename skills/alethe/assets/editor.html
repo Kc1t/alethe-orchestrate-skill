@@ -509,7 +509,7 @@ const PROVIDERS = {
   },
   opencode: {
     label: 'OpenCode', cli: 'opencode', adapter: 'built-in', readOnly: true, effort: true, reader: true, soft: 'rgba(107, 114, 128, 0.15)', models: [],
-    windows: [{ key: 'month', token: 'credits', label: 'credits', main: true, long: true, cycle: 'credit cycle' }],
+    windows: [{ key: 'short', token: '5h', label: '5h', main: true }, { key: 'week', token: 'week', label: 'week', main: true, long: true, cycle: 'week' }, { key: 'month', token: 'month', label: 'month', main: true }],
   },
   kiro: {
     label: 'Kiro', cli: 'kiro-cli', adapter: 'custom', readOnly: false, effort: true, reader: false, soft: 'rgba(144, 70, 255, 0.15)', models: [],
@@ -562,7 +562,7 @@ const PLENTY = {
   codex: { short: 14, week: 26, reset: 120, expires: null },
   agy: { gemini: 18, claude: 30, gpt: 6, reset: null, expires: null },
   kimi: { short: 10, week: 21, month: 15, reset: 110, expires: null },
-  opencode: { month: 20, reset: null, expires: null },
+  opencode: { short: 8, week: 16, month: 20, reset: null, expires: null },
   kiro: { month: 34, reset: 400, expires: null },
   copilot: { month: 12, reset: 300, expires: null },
   gemini: { day: 8, reset: null, expires: null },
@@ -770,6 +770,7 @@ const conditionList = () => [
   ...activeOrder().flatMap((p) => [`${p}-low`, `${p}-spare`]), 'all-low', 'budget-low', 'price-above:5', 'price-above:15', 'spent-above:5', 'spent-above:20',
   ...(state.providers.includes('claude') ? ['claude-opus-above:50', 'claude-opus-above:80', 'claude-5h-above:80', 'claude-week-above:80'] : []),
   ...(state.providers.includes('codex') ? ['codex-5h-above:80', 'codex-week-above:80'] : []),
+  ...(state.providers.includes('opencode') ? ['opencode-5h-above:80', 'opencode-week-above:80'] : []),
   'deep', 'standard', 'light', 'narrow', 'not narrow', 'kind:research', 'not kind:research', 'kind:code', 'kind:review', 'kind:docs',
   'checks-failed', 'checks-failed-twice', 'report-weak', 'conflict', 'stuck', 'no-pass', 'findings-left',
 ]
