@@ -119,6 +119,7 @@ button, input, select, textarea { font: inherit; }
 .profiles button[aria-pressed="true"] { color: var(--fg); border-color: var(--accent-border); background: var(--accent-soft); }
 .usage-pill img, .usage-popover img { width: 13px; height: 13px; object-fit: contain; }
 .usage-pill .sep { color: var(--text-quaternary); }
+.usage-pill .age { color: var(--text-tertiary); font-size: 10px; }
 .usage-pill .spare { color: var(--ok); font-size: 10px; }
 .usage-popover { position: absolute; top: calc(100% + 7px); right: 0; z-index: 20; width: 300px; padding: 10px 12px 12px; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--bg-elevated); box-shadow: 0 14px 30px rgba(0, 0, 0, 0.28); }
 .usage-popover .title { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 700; margin-bottom: 8px; }
@@ -127,6 +128,7 @@ button, input, select, textarea { font: inherit; }
 .usage-popover .tabs button:hover { opacity: 0.85; background: var(--panel-hover); }
 .usage-popover .tabs button[aria-pressed="true"] { opacity: 1; border-color: var(--accent-border); background: var(--accent-soft); }
 .usage-popover .unread-note { margin: 0 0 6px; font-size: 10px; line-height: 1.4; color: var(--warn); }
+.usage-popover .unread-note.fresh { color: var(--text-tertiary); }
 .usage-popover .presets { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
 .usage-popover .presets button { height: 20px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: transparent; color: var(--text-tertiary); font: 10px var(--font-mono); padding: 0 6px; cursor: pointer; }
 .usage-popover .presets button:hover { color: var(--fg); background: var(--panel-hover); }
@@ -139,6 +141,7 @@ button, input, select, textarea { font: inherit; }
 .usage-popover .meta { display: grid; grid-template-columns: 56px 1fr; align-items: center; gap: 8px; height: 26px; font: 11px var(--font-mono); color: var(--fg-muted); }
 .usage-popover .meta select { height: 22px; padding: 0 6px; font: 11px var(--font-mono); }
 .usage-popover input[type="range"] { width: 100%; height: 14px; margin: 0; accent-color: var(--fg); }
+.usage-popover input[type="range"].unread { opacity: 0.4; }
 .usage-popover .val { text-align: right; color: var(--fg); }
 .usage-popover .val.hot { color: var(--danger); }
 .usage-popover .why { margin: 2px 0 0 64px; font-size: 10px; line-height: 1.4; color: var(--ok); }
@@ -477,13 +480,13 @@ function loadPlaybooks() {
   try { usage = JSON.parse(document.getElementById('live-usage').textContent) } catch { usage = {} }
   let prices = {}
   try { prices = JSON.parse(document.getElementById('model-prices').textContent) } catch { prices = {} }
-  if (!text.trim() || text.trim() === ['__PLAYBOOKS', 'YAML__'].join('_')) return { data: {}, error: 'This page has no playbooks yet: paste alethe-playbooks.yaml into its playbooks block.' }
+  if (!text.trim() || text.trim() === ['__PLAYBOOKS', 'YAML__'].join('_')) return { data: {}, sections: {}, error: 'This page has no playbooks yet: paste alethe-playbooks.yaml into its playbooks block.' }
   try {
     const data = parsePlaybooksYaml(text)
     if (!isMap(data) || !isMap(data.playbooks)) throw new Error('the file has no playbooks mapping')
-    return { data: { ...data, usage: isMap(usage) && Object.keys(usage).length ? usage : undefined, prices: isMap(prices) ? prices : {} }, error: null }
+    return { data: { ...data, usage: isMap(usage) && Object.keys(usage).length ? usage : undefined, prices: isMap(prices) ? prices : {} }, sections: data, error: null }
   } catch (error) {
-    return { data: {}, error: `Could not read the playbooks, ${error.message}` }
+    return { data: {}, sections: {}, error: `Could not read the playbooks, ${error.message}` }
   }
 }
 const LOADED = loadPlaybooks()
@@ -501,10 +504,10 @@ const PROVIDERS = {
   },
   agy: {
     label: 'Antigravity', cli: 'agy', adapter: 'built-in', readOnly: true, effort: true, reader: true, soft: 'rgba(66, 133, 244, 0.15)', models: [],
-    windows: [{ key: 'gemini', token: 'gemini', label: 'gemini', main: true }, { key: 'claude', token: 'claude', label: 'claude', main: true }, { key: 'gpt', token: 'gpt', label: 'gpt' }],
+    windows: [{ key: 'short', token: '5h', label: '5h', main: true }, { key: 'week', token: 'week', label: 'week', main: true, long: true, cycle: 'week' }, { key: 'argon', token: 'argon', label: 'argon' }],
   },
   kimi: {
-    label: 'Kimi', cli: 'kimi', adapter: 'built-in', readOnly: true, effort: false, reader: true, soft: 'rgba(46, 107, 230, 0.15)', models: [],
+    label: 'Kimi', cli: 'kimi', adapter: 'built-in', readOnly: true, effort: false, reader: false, soft: 'rgba(46, 107, 230, 0.15)', models: [],
     windows: [{ key: 'short', token: '5h', label: '5h', main: true }, { key: 'week', token: 'week', label: 'week', main: true, long: true, cycle: 'week' }, { key: 'month', token: 'month', label: 'month' }],
   },
   opencode: {
@@ -516,7 +519,7 @@ const PROVIDERS = {
     windows: [{ key: 'month', token: 'credits', label: 'credits', main: true, long: true, cycle: 'credit cycle' }],
   },
   copilot: {
-    label: 'Copilot', cli: 'copilot', adapter: 'built-in', readOnly: true, effort: true, reader: true, soft: 'rgba(243, 244, 246, 0.08)', models: [],
+    label: 'Copilot', cli: 'copilot', adapter: 'built-in', readOnly: true, effort: true, reader: false, soft: 'rgba(243, 244, 246, 0.08)', models: [],
     windows: [{ key: 'month', token: 'premium', label: 'premium', main: true, long: true, cycle: 'premium cycle' }],
   },
   gemini: {
@@ -560,15 +563,17 @@ const TASKS = {
 const PLENTY = {
   claude: { short: 22, week: 38, opus: 12, reset: 96, expires: null },
   codex: { short: 14, week: 26, reset: 120, expires: null },
-  agy: { gemini: 18, claude: 30, gpt: 6, reset: null, expires: null },
+  agy: { short: 18, week: 30, argon: 6, reset: null, expires: null },
   kimi: { short: 10, week: 21, month: 15, reset: 110, expires: null },
   opencode: { month: 20, reset: null, expires: null },
   kiro: { month: 34, reset: 400, expires: null },
   copilot: { month: 12, reset: 300, expires: null },
   gemini: { day: 8, reset: null, expires: null },
 }
+const UNREAD = { reset: null, expires: null }
+const USAGE_STALE_MINUTES = 30
 const USAGE_PRESETS = {
-  ...(DATA.usage ? { now: { label: 'now', patch: DATA.usage } } : {}),
+  now: { label: 'now', patch: DATA.usage ?? {} },
   plenty: { label: 'plenty', patch: {} },
   'claude-5h': { label: 'claude 5h out', patch: { claude: { short: 94, week: 46, opus: 30 } } },
   'claude-week': { label: 'claude week out', patch: { claude: { short: 35, week: 88, opus: 72, reset: 48 } } },
@@ -584,12 +589,12 @@ const BUDGET = { ok: 'OK', low: 'Over 80%' }
 const SPENT = { 0: '$0', 1: '$1', 5: '$5', 10: '$10', 20: '$20', 50: '$50' }
 const BOTH = { ask: 'Ask', 'run-cheapest': 'Run cheapest', block: 'Block' }
 const inventory = () => (DATA.providers ?? ['claude', 'codex']).filter((id) => PROVIDERS[id])
-const presetFits = (key) => USAGE_PRESETS[key].patch === 'all' || Object.keys(USAGE_PRESETS[key].patch).every((id) => inventory().includes(id))
+const presetFits = (key) => key === 'now' || USAGE_PRESETS[key].patch === 'all' || Object.keys(USAGE_PRESETS[key].patch).every((id) => inventory().includes(id))
 function presetUsage(key) {
   const patch = (USAGE_PRESETS[key] ?? USAGE_PRESETS.plenty).patch
   const usage = {}
   inventory().forEach((id, n) => {
-    usage[id] = { ...(PLENTY[id] ?? { reset: null, expires: null }) }
+    usage[id] = { ...(key === 'now' ? UNREAD : PLENTY[id] ?? UNREAD) }
     if (patch === 'all') PROVIDERS[id].windows.filter((w) => w.main).forEach((w, i) => { usage[id][w.key] = 91 + ((n + i * 2) % 7) })
     else Object.assign(usage[id], patch[id] ?? {})
   })
@@ -687,10 +692,12 @@ const params = new URLSearchParams(location.search)
 const [hashWf, hashTask, hashTokens, hashChecks, hashBudget, hashBoth, hashProfile, hashSpent] = decodeURIComponent(location.hash.slice(1)).split('/')
 const firstWf = Object.keys(workflows)[0]
 const startProfiles = clone(DATA.profiles ?? { base: { name: 'Base', summary: 'The tiers as written.' } })
+const startScenario = USAGE_PRESETS[hashTokens] ? hashTokens : LEGACY_USAGE[hashTokens] ?? 'now'
 const state = {
   wf: workflows[hashWf] ? hashWf : firstWf,
   task: TASKS[hashTask] ? hashTask : 'all',
-  usage: presetUsage(USAGE_PRESETS[hashTokens] ? hashTokens : LEGACY_USAGE[hashTokens] ?? (DATA.usage ? 'now' : 'plenty')),
+  scenario: startScenario,
+  usage: presetUsage(startScenario),
   usageOpen: params.has('usage') ? params.get('usage') || inventory()[0] : null,
   checks: CHECKS[hashChecks] ? hashChecks : 'pass',
   budget: BUDGET[hashBudget] ? hashBudget : 'ok',
@@ -712,7 +719,10 @@ const state = {
   pulse: 0,
 }
 if (BOTH[hashBoth]) state.quota.onBothCritical = hashBoth
-Object.entries(state.quota.planEnds ?? {}).forEach(([provider, date]) => { if (state.usage[provider]) state.usage[provider].expires = daysUntil(String(date)) })
+function applyPlanEnds() {
+  Object.entries(state.quota.planEnds ?? {}).forEach(([provider, date]) => { if (state.usage[provider]?.expires === null) state.usage[provider].expires = daysUntil(String(date)) })
+}
+applyPlanEnds()
 
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s)
 const prettyModel = (m) => (/^[a-z]+$/.test(m) ? cap(m) : m)
@@ -774,16 +784,24 @@ const conditionList = () => [
   'checks-failed', 'checks-failed-twice', 'report-weak', 'conflict', 'stuck', 'no-pass', 'findings-left',
 ]
 
-const usageOf = (provider, key) => state.usage?.[provider]?.[key] ?? 0
+const usageOf = (provider, key) => state.usage?.[provider]?.[key] ?? null
 const resetOf = (provider) => state.usage?.[provider]?.reset ?? null
 const expiresOf = (provider) => state.usage?.[provider]?.expires ?? null
 const hoursText = (hours) => (hours % 24 === 0 ? `${hours / 24}d` : `${hours}h`)
 const windowsOf = (provider) => PROVIDERS[provider]?.windows ?? []
 const longWindow = (provider) => windowsOf(provider).find((w) => w.long) ?? null
-const mainLoad = (provider) => Math.max(0, ...windowsOf(provider).filter((w) => w.main).map((w) => usageOf(provider, w.key)))
-const lowProviders = () => state.providers.filter((p) => mainLoad(p) >= Q().criticalThreshold)
+function mainLoad(provider) {
+  const read = windowsOf(provider).filter((w) => w.main).map((w) => usageOf(provider, w.key)).filter((used) => used !== null)
+  return read.length ? Math.max(...read) : null
+}
+const lowProviders = () => state.providers.filter((p) => mainLoad(p) !== null && mainLoad(p) >= Q().criticalThreshold)
+const readingAge = (provider) => {
+  const at = Date.parse(state.usage?.[provider]?.observedAt)
+  return Number.isFinite(at) ? Math.max(0, (Date.now() - at) / 60000) : null
+}
+const ageText = (minutes) => (minutes < 1 ? 'just now' : minutes < 60 ? `${Math.floor(minutes)}m ago` : minutes < 1440 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / 1440)}d ago`)
 function spareOf(provider) {
-  const long = longWindow(provider)
+  const long = windowsOf(provider).find((w) => (w.long || w.key === 'month') && usageOf(provider, w.key) !== null)
   if (!long) return null
   const q = Q()
   const left = 100 - usageOf(provider, long.key)
@@ -802,7 +820,7 @@ function daysUntil(date) {
   const days = Math.round((new Date(`${date}T00:00:00`) - today) / 86400000)
   return Number.isFinite(days) && days > 0 ? days : null
 }
-const usageKey = () => Object.keys(USAGE_PRESETS).find((k) => JSON.stringify(presetUsage(k)) === JSON.stringify(state.usage)) ?? 'custom'
+const usageKey = () => state.scenario
 function context() {
   return { all: state.task === 'all', task: TASKS[state.task], low: lowProviders(), spare: spareProviders(), failed: state.checks !== 'pass', failedTwice: state.checks === 'twice', budgetLow: state.budget === 'low', spent: state.spent }
 }
@@ -821,7 +839,8 @@ function evalToken(token, c) {
   else if ((m = t.match(COST_RE))) value = m[1] === 'spent' ? c.spent > Number(m[2]) : priceOf(c.subject) > Number(m[2])
   else if ((m = t.match(ABOVE_RE))) {
     const win = m[2] ? windowByToken(m[1], m[2]) : null
-    value = (m[2] ? (win ? usageOf(m[1], win.key) : 0) : mainLoad(m[1])) >= Number(m[3])
+    const used = m[2] ? (win ? usageOf(m[1], win.key) : null) : mainLoad(m[1])
+    value = used !== null && used >= Number(m[3])
   } else if (t === 'budget-low') value = c.budgetLow
   else if (t === 'checks-failed-twice') value = c.failedTwice
   else if (OUTCOMES.has(t)) value = c.failed
@@ -1155,7 +1174,7 @@ function routingGraph(wf, c) {
     nodes.push(diamond(did, 0, cy, asQuestion(question), {
       ref: { kind: 'routing-rules' }, labels: ['no', 'yes'],
       evaluate: (ctx) => {
-        const closed = r.gates.some((g) => usageOf(g.agent, g.window) >= g.below)
+        const closed = r.gates.some((g) => (usageOf(g.agent, g.window) ?? 0) >= g.below)
         if (closed) return new Set([0])
         if (ctx.all) return new Set([0, 1])
         const matches = (!r.kinds.length || r.kinds.includes(ctx.task.kind)) && (!r.efforts.length || r.efforts.includes(ctx.task.effort))
@@ -2138,16 +2157,20 @@ function renderPanel(graph) {
   }
 }
 
+// the runner's reader also splits lines on these three characters
+const yQuote = (s) => JSON.stringify(s).replace(/[\u0085\u2028\u2029]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
 function yScalar(v) {
   if (v === null || v === undefined) return 'null'
   if (typeof v === 'boolean' || typeof v === 'number') return String(v)
   const s = String(v)
-  if (/^[A-Za-z0-9_][A-Za-z0-9_.:\/-]*$/.test(s) && !/^(true|false|null|yes|no|on|off)$/i.test(s) && !/^[\d.]+$/.test(s) && !/^\d{4}-\d{2}-\d{2}/.test(s)) return s
-  return JSON.stringify(s)
+  if (/^[A-Za-z0-9_][A-Za-z0-9_.:\/-]*$/.test(s) && !/^(true|false|null|yes|no|on|off)$/i.test(s) && !/^[\d.]+$/.test(s) && !/^\d{4}-\d{2}-\d{2}/.test(s) && !/^\d[\d_:xXoObBa-fA-F.-]*$/.test(s) && !s.endsWith(':')) return s
+  return yQuote(s)
 }
 const isScalar = (v) => v === null || typeof v !== 'object'
+const yKey = (k) => (k.includes(':') ? yQuote(k) : yScalar(k))
+const yFlow = (v) => (Array.isArray(v) ? `[${v.map(yFlow).join(', ')}]` : isScalar(v) ? yScalar(v) : inlineMap(v))
 function inlineMap(obj) {
-  return `{ ${Object.entries(obj).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}: ${Array.isArray(v) ? `[${v.map(yScalar).join(', ')}]` : yScalar(v)}`).join(', ')} }`
+  return `{ ${Object.entries(obj).filter(([, v]) => v !== undefined).map(([k, v]) => `${yKey(k)}: ${yFlow(v)}`).join(', ')} }`
 }
 const inlinable = (obj) => Object.values(obj).every((v) => v === undefined || isScalar(v) || (Array.isArray(v) && v.every(isScalar)))
 function emit(value, indent) {
@@ -2159,17 +2182,17 @@ function emit(value, indent) {
       return flat.length < 80 ? ` ${flat}` : '\n' + value.map((v) => `${pad}- ${yScalar(v)}`).join('\n')
     }
     return '\n' + value.map((item) => {
-      if (isScalar(item)) return `${pad}- ${yScalar(item)}`
+      if (isScalar(item) || Array.isArray(item)) return `${pad}- ${yFlow(item)}`
       const entries = Object.entries(item).filter(([, v]) => v !== undefined)
       if (inlinable(item) && inlineMap(item).length < 96) return `${pad}- ${inlineMap(item)}`
-      return entries.map(([k, v], i) => `${pad}${i === 0 ? '- ' : '  '}${k}:${emit(v, indent + 4)}`).join('\n')
+      return entries.map(([k, v], i) => `${pad}${i === 0 ? '- ' : '  '}${yKey(k)}:${emit(v, indent + 4)}`).join('\n')
     }).join('\n')
   }
   if (value && typeof value === 'object') {
     const entries = Object.entries(value).filter(([, v]) => v !== undefined)
     if (!entries.length) return ' {}'
     if (indent > 0 && inlinable(value) && inlineMap(value).length < 72) return ` ${inlineMap(value)}`
-    return '\n' + entries.map(([k, v]) => `${pad}${k}:${emit(v, indent + 2)}`).join('\n')
+    return '\n' + entries.map(([k, v]) => `${pad}${yKey(k)}:${emit(v, indent + 2)}`).join('\n')
   }
   return ` ${yScalar(value)}`
 }
@@ -2186,7 +2209,7 @@ function exportData() {
   Object.values(workflows).filter((w) => w.kind === 'playbook').forEach((w) => {
     playbooks[w.key] = ordered({ ...w.pb, phases: w.pb.phases.map((p) => ordered({ ...p, rules: p.rules?.length ? p.rules.map((r) => ({ if: r.if, use: r.use })) : undefined }, PHASE_KEYS)) }, PB_KEYS)
   })
-  return ordered({
+  const known = {
     version: 1,
     goal: DATA.goal ?? 'orchestrate-and-save',
     setup: DATA.setup,
@@ -2204,7 +2227,10 @@ function exportData() {
     playbooks,
     routing: routingData(workflows, state.routingWf),
     sources: DATA.sources ?? [],
-  }, [])
+  }
+  const out = ordered(known, [])
+  Object.entries(LOADED.sections).forEach(([key, value]) => { if (!hasKey(known, key)) out[key] = value })
+  return out
 }
 function toYaml() {
   return ['# alethe-playbooks.yaml', '# The lead reads this file (scripts/orchestrate.py playbook) before it plans or delegates.', emit(exportData(), 0).replace(/^\n/, '')].join('\n') + '\n'
@@ -2261,19 +2287,36 @@ function renderProfiles() {
   })
 }
 
+function liveNotes(id) {
+  const { observedAt, expired, refreshError } = state.usage[id] ?? {}
+  const age = readingAge(id)
+  const notes = age === null ? [] : [`Read ${ageText(age)}.`]
+  windowsOf(id).filter((w) => expired?.includes(w.key)).forEach((w) => notes.push(`${w.label} reset after that reading, so its use now is unknown.`))
+  if (refreshError) notes.push(`Could not refresh: ${refreshError}.`)
+  if (observedAt || windowsOf(id).some((w) => usageOf(id, w.key) !== null)) return notes
+  notes.push('No quota reading.')
+  if (!PROVIDERS[id].reader) notes.push('Alethe does not read this provider yet.')
+  return notes
+}
 function renderUsage() {
   const root = document.getElementById('usage')
   root.replaceChildren()
   const q = Q()
   const low = lowProviders()
-  const tone = (value) => (value >= q.criticalThreshold ? 'var(--danger)' : value >= q.criticalThreshold - 20 ? 'var(--warn)' : 'var(--fg-muted)')
+  const tone = (value) => (value === null ? 'var(--fg-muted)' : value >= q.criticalThreshold ? 'var(--danger)' : value >= q.criticalThreshold - 20 ? 'var(--warn)' : 'var(--fg-muted)')
+  const current = usageKey()
+  const live = current === 'now'
   state.providers.forEach((id) => {
     const def = PROVIDERS[id]
     const load = mainLoad(id)
-    const detail = windowsOf(id).filter((w) => w.main).map((w) => `${w.label} ${usageOf(id, w.key)}%`).join(', ')
-    const pill = h('button', { className: `usage-pill${def.reader ? '' : ' unread'}`, title: `${def.label}: ${detail}${def.reader ? '' : '. Alethe does not read this yet; simulated'}`, style: `--pill-color:${tone(load)}` }, [
+    const age = live && load !== null ? readingAge(id) : null
+    const old = age !== null && age > USAGE_STALE_MINUTES ? ageText(age) : null
+    const detail = load === null ? 'no quota reading' : windowsOf(id).filter((w) => w.main).map((w) => `${w.label} ${usageOf(id, w.key) === null ? 'no reading' : `${usageOf(id, w.key)}%`}`).join(', ')
+    const title = `${def.label}: ${detail}${old ? `, read ${old}` : ''}${live ? '' : '. Simulated, not a quota reading'}`
+    const pill = h('button', { className: `usage-pill${live && load !== null ? '' : ' unread'}`, title, style: `--pill-color:${tone(load)}` }, [
       h('img', { src: MARKS[id], alt: '' }),
-      document.createTextNode(`${load}%`),
+      document.createTextNode(load === null ? '–' : `${load}%`),
+      old ? h('span', { className: 'age', textContent: old }) : null,
       spareOf(id) ? h('span', { className: 'dot spare' }) : low.includes(id) ? h('span', { className: 'dot low' }) : null,
     ])
     pill.setAttribute('aria-pressed', String(state.usageOpen === id))
@@ -2299,30 +2342,34 @@ function renderUsage() {
   })
   pop.append(h('div', { className: 'title' }, ['Usage', tabs]))
   const presets = h('div', { className: 'presets' })
-  const current = usageKey()
   Object.entries(USAGE_PRESETS).filter(([key]) => presetFits(key)).forEach(([key, preset]) => {
     const b = h('button', { textContent: preset.label })
     b.setAttribute('aria-pressed', String(key === current))
-    b.onclick = () => { state.usage = presetUsage(key); state.pulse = 1; refresh() }
+    b.onclick = () => { state.scenario = key; state.usage = presetUsage(key); applyPlanEnds(); state.pulse = 1; refresh() }
     presets.append(b)
   })
   pop.append(presets)
   const spare = spareOf(id)
   const status = low.includes(id) ? h('span', { className: 'state low', textContent: 'low' }) : spare ? h('span', { className: 'state spare', textContent: 'spare' }) : null
   pop.append(h('div', { className: 'provider' }, [h('img', { src: MARKS[id], alt: '' }), def.label, status]))
-  if (!def.reader) pop.append(h('div', { className: 'unread-note', textContent: 'Alethe does not read this usage yet; the values below are a simulation.' }))
-  const set = (key, value) => { state.usage[id][key] = value; state.pulse = 1; refresh() }
+  const notes = live ? liveNotes(id) : ['Simulated values, not a quota reading.']
+  const age = live ? readingAge(id) : null
+  const fresh = notes.length === 1 && age !== null && age <= USAGE_STALE_MINUTES
+  if (notes.length) pop.append(h('div', { className: `unread-note${fresh ? ' fresh' : ''}`, textContent: notes.join(' ') }))
+  const set = (key, value) => { state.scenario = 'custom'; state.usage[id][key] = value; state.pulse = 1; refresh() }
   windowsOf(id).forEach((w) => {
-    const value = h('span', { className: `val${usageOf(id, w.key) >= q.criticalThreshold ? ' hot' : ''}`, textContent: `${usageOf(id, w.key)}%` })
-    const range = h('input', { type: 'range', min: 0, max: 100, step: 1, value: usageOf(id, w.key) })
+    const used = usageOf(id, w.key)
+    const value = h('span', { className: `val${used !== null && used >= q.criticalThreshold ? ' hot' : ''}`, textContent: used === null ? '–' : `${used}%` })
+    const range = h('input', { type: 'range', className: used === null ? 'unread' : '', min: 0, max: 100, step: 1, value: used ?? 0 })
+    range.setAttribute('aria-label', `${def.label} ${w.label}`)
     range.oninput = () => { value.textContent = `${range.value}%`; value.classList.toggle('hot', Number(range.value) >= q.criticalThreshold) }
     range.onchange = () => set(w.key, Number(range.value))
     pop.append(h('div', { className: 'line' }, [h('span', { textContent: w.label }), range, value]))
   })
   if (longWindow(id)) {
-    const reset = resetOf(id) ?? 168
+    const reset = resetOf(id)
     const ends = expiresOf(id)
-    const resetSelect = selectOf(withCurrent(RESET_HOURS, reset).map((hours) => [String(hours), `in ${hoursText(hours)}`]), String(reset), (v) => set('reset', Number(v)))
+    const resetSelect = selectOf([...(reset === null ? [['unknown', 'unknown']] : []), ...withCurrent(RESET_HOURS, reset).map((hours) => [String(hours), `in ${hoursText(hours)}`])], String(reset ?? 'unknown'), (v) => set('reset', v === 'unknown' ? null : Number(v)))
     const planSelect = selectOf([['renews', 'renews'], ...withCurrent(PLAN_DAYS, ends).map((days) => [String(days), `ends in ${days}d`])], ends === null ? 'renews' : String(ends), (v) => set('expires', v === 'renews' ? null : Number(v)))
     pop.append(h('div', { className: 'meta' }, [h('span', { textContent: 'resets' }), resetSelect]), h('div', { className: 'meta' }, [h('span', { textContent: 'plan' }), planSelect]))
   }

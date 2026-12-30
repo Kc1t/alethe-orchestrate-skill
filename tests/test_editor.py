@@ -19,6 +19,35 @@ spec = importlib.util.spec_from_file_location("editor_orchestrate", SCRIPT)
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 NODE = shutil.which("node")
+# Just enough DOM for the page's main script to load and render in Node.
+DOM_STUB = r'''
+const INPUT = JSON.parse(require('fs').readFileSync(0, 'utf8'))
+class Element {
+  constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.style = { setProperty() {} }; this.dataset = {}; this.textContent = ''; this.className = ''; this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false } }
+  append(...children) { this.children.push(...children.map((c) => (typeof c === 'string' ? Object.assign(new Element('#text'), { textContent: c }) : c))) }
+  appendChild(child) { this.children.push(child); return child }
+  prepend(...children) { this.children.unshift(...children) }
+  replaceChildren(...children) { this.children = children }
+  setAttribute(key, value) { this.attrs[key] = value }
+  addEventListener() {}
+  querySelector() { return new Element('found') }
+  querySelectorAll() { return [] }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 1200, height: 800 } }
+}
+const byId = {}
+const document = { body: new Element('body'), documentElement: new Element('html'), addEventListener() {}, querySelector: () => new Element('found'),
+  createElement: (tag) => new Element(tag), createElementNS: (ns, tag) => new Element(tag), createTextNode: (text) => Object.assign(new Element('#text'), { textContent: text }),
+  getElementById: (id) => (byId[id] = byId[id] ?? Object.assign(new Element(id), { textContent: INPUT.blocks[id] ?? '' })) }
+const window = { addEventListener() {} }, location = { search: INPUT.search, hash: INPUT.hash }, history = { replaceState() {} }
+const textOf = (node) => node.textContent + node.children.map(textOf).join('')
+const find = (node, test) => [...(test(node) ? [node] : []), ...node.children.flatMap((child) => find(child, test))]
+const pills = () => Object.fromEntries(find(document.getElementById('usage'), (n) => n.className.startsWith('usage-pill')).map((n) => [n.title.split(':')[0], { title: n.title, text: textOf(n), unread: n.className.includes('unread') }]))
+const popover = () => {
+  const root = find(document.getElementById('usage'), (n) => n.className === 'usage-popover')[0]
+  const texts = (name) => find(root, (n) => n.className.split(' ').includes(name)).map(textOf)
+  return { notes: texts('unread-note'), lines: texts('line'), selects: find(root, (n) => n.tag === 'select').map((n) => find(n, (o) => o.selected === true)[0]?.value) }
+}
+'''
 
 
 class EditorTest(unittest.TestCase):
@@ -46,6 +75,25 @@ class EditorTest(unittest.TestCase):
         usage = re.search(r'<script type="application/json" id="live-usage">(.*?)</script>', page).group(1)
         prices = re.search(r'<script type="application/json" id="model-prices">(.*?)</script>', page).group(1)
         return yaml, json.loads(usage), json.loads(prices)
+
+    def run_page(self, probe, usage=None, playbooks=None, search="", fragment=""):
+        main = TEMPLATE.read_text(encoding="utf-8").split("<script>\n")[-1].split("</script>")[0]
+        script = self.root / "page.js"
+        script.write_text(DOM_STUB + main + "\nprocess.stdout.write(JSON.stringify((() => {" + probe + "})()))\n", encoding="utf-8")
+        blocks = {"playbooks-yaml": playbooks or runner.bundled_playbooks_path().read_text(encoding="utf-8"),
+                  "live-usage": json.dumps(usage or {}), "model-prices": "{}"}
+        completed = subprocess.run([NODE, str(script)], input=json.dumps({"blocks": blocks, "search": search, "hash": fragment}),
+                                   capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(completed.returncode, 0, completed.stderr[-2000:])
+        return json.loads(completed.stdout)
+
+    def reading(self, provider, age_minutes, **windows):
+        now = dt.datetime.now(dt.timezone.utc)
+        observed = (now - dt.timedelta(minutes=age_minutes)).isoformat()
+        runner.save_usage(self.policy, {"provider": provider, "source": "fixture", "observedAt": observed, "windows": {
+            name.lstrip("_"): {"usedPercent": used, "resetsAt": (now + dt.timedelta(hours=hours)).isoformat()}
+            for name, (used, hours) in windows.items()}})
+        return observed
 
     def test_template_has_one_slot_for_each_block_and_no_external_resources(self):
         page = TEMPLATE.read_text(encoding="utf-8")
@@ -94,10 +142,7 @@ console.log(JSON.stringify(traceSection({ nodes: [node], sim: { reached: new Set
         self.assertGreaterEqual(sum(attack in text for text in texts), 5)
 
     def test_editor_embeds_the_effective_playbooks_and_live_quota_without_opening(self):
-        now = dt.datetime.now(dt.timezone.utc)
-        runner.save_usage(self.policy, {"provider": "claude", "source": "fixture", "observedAt": now.isoformat(), "windows": {
-            "5h": {"usedPercent": 26.4, "resetsAt": (now + dt.timedelta(hours=2)).isoformat()},
-            "week": {"usedPercent": 69, "resetsAt": (now + dt.timedelta(hours=48, minutes=30)).isoformat()}}})
+        observed = self.reading("claude", 0, _5h=(26.4, 2), week=(69, 48.5))
         target = self.root / "out" / "page.html"
         with mock.patch.object(runner, "open_page") as browser:
             code, out, err = self.call("editor", "--no-open", "--out", target, "--policy", self.policy)
@@ -109,7 +154,7 @@ console.log(JSON.stringify(traceSection({ nodes: [node], sim: { reached: new Set
         self.assertEqual(payload["liveUsage"], ["claude"])
         yaml, usage, _ = self.blocks(target.read_text(encoding="utf-8"))
         self.assertEqual(yaml, runner.bundled_playbooks_path().read_text(encoding="utf-8").rstrip("\n"))
-        self.assertEqual(usage, {"claude": {"short": 26, "week": 69, "opus": 0, "reset": 49, "expires": None}})
+        self.assertEqual(usage, {"claude": {"short": 26, "week": 69, "reset": 49, "expires": None, "observedAt": observed}})
 
     def test_editor_prefers_the_user_copy_escapes_script_ends_and_opens_the_page(self):
         copy = Path(os.environ["ALETHE_ORCHESTRATE_PLAYBOOKS"])
@@ -219,6 +264,170 @@ process.stdout.write(JSON.stringify({ found: Object.keys(found).sort(), out: rou
             except runner.PlanError as error:
                 expected = {"error": str(error)}
             self.assertEqual(result, expected, case[:40])
+
+    def test_an_expired_window_is_left_out_of_the_page_usage_and_listed_as_expired(self):
+        observed = self.reading("claude", 300, _5h=(90, -1), week=(40, 20))
+        self.reading("codex", 300, _5h=(50, -1))
+        code, out, err = self.call("editor", "--no-open", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        _, usage, _ = self.blocks(self.policy.with_name(runner.EDITOR_FILE).read_text(encoding="utf-8"))
+        self.assertEqual(usage["claude"], {"week": 40, "reset": 20, "expires": None, "observedAt": observed, "expired": ["short"]})
+        self.assertEqual(usage["codex"]["expired"], ["short"])
+        self.assertNotIn("short", usage["codex"])
+        self.assertEqual(json.loads(out)["liveUsage"], ["claude"])
+
+    def test_a_broken_usage_cache_is_reported_and_leaves_the_page_without_readings(self):
+        self.policy.with_name(runner.USAGE_FILE).write_text("[]", encoding="utf-8")
+        code, out, err = self.call("editor", "--no-open", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        self.assertIn("must contain a providers object", json.loads(out)["usageError"])
+        self.assertEqual(json.loads(out)["liveUsage"], [])
+        self.assertEqual(self.blocks(self.policy.with_name(runner.EDITOR_FILE).read_text(encoding="utf-8"))[1], {})
+
+    def test_a_failed_codex_refresh_reaches_the_page_and_the_summary_although_an_old_reading_exists(self):
+        self.reading("codex", 300, week=(40, 20))
+        reason = "no rate_limits in the newest Codex session files"
+        payload = runner.usage_payload(self.policy)
+        self.assertEqual(payload["providers"]["codex"]["refreshError"], reason)
+        self.assertEqual(payload["providers"]["codex"]["windows"]["week"]["usedPercent"], 40)
+        self.assertNotIn("refreshError", payload["providers"]["claude"])
+        self.assertIn(f"refresh failed: {reason}", next(line for line in runner.usage_summary(payload) if "codex" in line))
+        self.assertNotIn("refreshError", runner.usage_payload(self.policy, refresh=False)["providers"]["codex"])
+        code, _, err = self.call("editor", "--no-open", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        _, usage, _ = self.blocks(self.policy.with_name(runner.EDITOR_FILE).read_text(encoding="utf-8"))
+        self.assertEqual(usage["codex"]["refreshError"], reason)
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_export_keeps_every_section_the_editor_does_not_know(self):
+        source = runner.bundled_playbooks_path().read_text(encoding="utf-8") + '''
+team_notes:
+  nested: [[1, 2], ["yes", []], [{a: [[]]}]]
+  empty_map: {}
+  empty_list: []
+  "key: with colon": "yes"
+  "a:b\\u2028c": 1
+  "yes": 5h
+  "1.0": "1.0"
+  words: ["yes", "no", "null", "~", "5h", "1.0", "1e5", "0x10", "1_000", "ends:", "a b # c", "2026-01-01", "true", "[x]", "a\\u0085b\\u2028c\\u2029d"]
+  items:
+    - [a, [b, {}]]
+    - {}
+    - name: x
+      "on": [[], {}]
+  flags: {off_switch: false, ratio: 1.5, small: 1e-7}
+"my section: v2": "null"
+"no": [[]]
+usage:
+  owner: team
+  window: 5h
+prices: {note: "1.0"}
+'''
+        live = {"claude": {"week": 40, "reset": 20, "expires": None}}
+        result = self.run_page("const text = toYaml(); return { text, again: parsePlaybooksYaml(text) }", usage=live, playbooks=source)
+        before = runner.parse_playbooks_yaml(source)
+        after = runner.parse_playbooks_yaml(result["text"])
+        self.assertEqual(set(after) - set(before), {"routing"})
+        for key in before:
+            self.assertEqual(after[key], before[key], key)
+        self.assertEqual(result["again"], json.loads(json.dumps(after)))
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_export_leaves_out_routes_the_user_emptied(self):
+        source = runner.bundled_playbooks_path().read_text(encoding="utf-8") + "\nroutes:\n  router9: {carries: [claude]}\n"
+        result = self.run_page("const kept = toYaml(); state.routes = {}; return [kept, toYaml()]", playbooks=source)
+        self.assertIn("routes", runner.parse_playbooks_yaml(result[0]))
+        self.assertNotIn("routes", runner.parse_playbooks_yaml(result[1]))
+
+    PROBE = '''return {
+      key: usageKey(), low: lowProviders(), spare: spareProviders(), pills: pills(),
+      loads: Object.fromEntries(state.providers.map((p) => [p, mainLoad(p)])),
+      values: Object.fromEntries(state.providers.map((p) => [p, windowsOf(p).map((w) => usageOf(p, w.key)).filter((v) => v !== null)])),
+      above: [evalToken('claude-above:0', context()), evalToken('claude-week-above:0', context())],
+    }'''
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_now_without_live_usage_shows_no_quota_for_any_provider(self):
+        result = self.run_page(self.PROBE)
+        self.assertEqual(result["key"], "now")
+        self.assertTrue(result["loads"])
+        self.assertEqual(set(result["loads"].values()), {None})
+        self.assertEqual([value for values in result["values"].values() for value in values], [])
+        self.assertEqual((result["low"], result["spare"], result["above"]), ([], [], [False, False]))
+        self.assertEqual(result["pills"]["Claude"], {"title": "Claude: no quota reading", "text": "–", "unread": True})
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_now_shows_only_the_read_provider_and_how_old_its_reading_is(self):
+        observed = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=5, minutes=1)).isoformat()
+        result = self.run_page(self.PROBE, usage={"claude": {"week": 85, "reset": 20, "expires": None, "observedAt": observed}})
+        self.assertEqual(result["values"], {provider: [85] if provider == "claude" else [] for provider in result["loads"]})
+        self.assertEqual(result["low"], ["claude"])
+        self.assertEqual(result["pills"]["Claude"], {"title": "Claude: 5h no reading, week 85%, read 5h ago", "text": "85%5h ago", "unread": False})
+        self.assertEqual(result["pills"]["Codex"]["text"], "–")
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_the_popover_says_why_a_window_has_no_value(self):
+        observed = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=5, minutes=1)).isoformat()
+        live = {"codex": {"week": 40, "reset": None, "expires": None, "observedAt": observed, "expired": ["short"],
+                          "refreshError": "no rate_limits"}}
+        probe = "return popover()"
+        codex = self.run_page(probe, usage=live, search="?usage=codex")
+        self.assertEqual(codex["notes"], ["Read 5h ago. 5h reset after that reading, so its use now is unknown. Could not refresh: no rate_limits."])
+        self.assertEqual(codex["lines"], ["5h–", "week40%", "month–"])
+        self.assertEqual(codex["selects"][0], "unknown")
+        self.assertEqual(self.run_page(probe, usage=live, search="?usage=claude")["notes"], ["No quota reading."])
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        fresh = self.run_page(probe, usage={"claude": {"week": 40, "observedAt": now, "expired": None}}, search="?usage=claude")
+        self.assertEqual(fresh["notes"], ["Read just now."])
+        plenty = self.run_page("return [popover(), pills()]", usage=live, search="?usage=codex", fragment="#/all/plenty/////")
+        self.assertEqual(plenty[0]["notes"], ["Simulated values, not a quota reading."])
+        self.assertTrue(plenty[1]["Codex"]["unread"])
+        self.assertTrue(plenty[1]["Codex"]["title"].endswith(". Simulated, not a quota reading"))
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_dragging_an_unread_window_simulates_a_custom_scenario(self):
+        result = self.run_page('''
+          const range = find(document.getElementById('usage'), (n) => n.type === 'range')[0]
+          range.value = '90'
+          range.onchange()
+          return { key: usageKey(), value: usageOf('claude', 'short'), notes: popover().notes }
+        ''', search="?usage=claude")
+        self.assertEqual(result, {"key": "custom", "value": 90, "notes": ["Simulated values, not a quota reading."]})
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_a_simulated_plan_end_is_custom_and_presets_keep_the_plan_dates_of_the_file(self):
+        source = runner.bundled_playbooks_path().read_text(encoding="utf-8").replace(
+            "planEnds: {}", "planEnds: {codex: \"2999-01-01\"}", 1)
+        result = self.run_page('''
+          const press = (label) => find(document.getElementById('usage'), (n) => n.textContent === label && n.onclick)[0].onclick()
+          const seen = [[usageKey(), expiresOf('codex')]]
+          press('now')
+          seen.push([usageKey(), expiresOf('codex') > 2])
+          find(document.getElementById('usage'), (n) => n.tag === 'select')[1].value = 'renews'
+          const plan = find(document.getElementById('usage'), (n) => n.tag === 'select')[1]
+          plan.onchange()
+          return [...seen, [usageKey(), expiresOf('codex')], popover().notes]
+        ''', playbooks=source, search="?usage=codex", fragment="#/all/codex-ending/////")
+        self.assertEqual(result, [["codex-ending", 2], ["now", True], ["custom", None], ["Simulated values, not a quota reading."]])
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_a_plan_end_date_does_not_turn_now_into_a_custom_scenario(self):
+        source = runner.bundled_playbooks_path().read_text(encoding="utf-8").replace(
+            "planEnds: {}", "planEnds: {claude: \"2999-01-01\"}", 1)
+        result = self.run_page("return [usageKey(), expiresOf('claude') > 0]", playbooks=source)
+        self.assertEqual(result, ["now", True])
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_every_quota_window_the_runner_sends_has_a_window_on_the_page(self):
+        page = self.run_page("return { providers: PROVIDERS, stale: USAGE_STALE_MINUTES }")
+        self.assertEqual(page["stale"], runner.USAGE_STALE_MINUTES)
+        for provider, keys in runner.EDITOR_WINDOWS.items():
+            windows = {window["key"]: window for window in page["providers"][provider]["windows"]}
+            for name, key in keys.items():
+                self.assertIn(key, windows, provider)
+                self.assertEqual(bool(windows[key].get("main")), name in runner.MAIN_QUOTA_WINDOWS, f"{provider} {name}")
+        self.assertFalse(page["providers"]["kimi"]["reader"])
+        self.assertFalse(page["providers"]["copilot"]["reader"])
 
 
 if __name__ == "__main__":
