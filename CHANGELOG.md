@@ -7,9 +7,15 @@ Alethe installs and updates the skill by that number.
 
 Fixed:
 
-- The playbooks editor keeps every routing preset: `routing.presets` holds Economy, Balanced and
-  Performance next to the active one in `basedOn`, `roles` and `rules`, and the editor loads them
-  back. Saving writes the preset last edited, not the last one viewed.
+- The playbooks editor no longer drops top-level sections it does not know, such as `passive`, when
+  it exports the YAML, and quotes keys and number-like strings so the export reads back the same.
+- The editor no longer shows sample quota as real. `now` is always there and is the default; a window
+  with no reading, or one that reset after it, shows `–` instead of 0 and never counts as low or
+  spare. Other presets are marked as simulated, and an old reading shows its age.
+- The editor says why quota is missing, including a failed Codex refresh, which `usage` now reports
+  too. `editor` prints `usageError` when the quota cache cannot be read, instead of hiding it.
+- Antigravity's windows in the editor are `5h`, `week` and `argon`, as the runner reports them; Kimi
+  and Copilot are marked as not read by Alethe.
 - opencode workers wrote into the lead checkout; `PWD` is now the worker's cwd (#21).
 - Copilot answers and permission denials were lost (#21).
 - `usage --refresh-agy` no longer fails when Windows keeps the temporary folder busy (#16).
@@ -33,6 +39,12 @@ Fixed:
 
 Changed:
 
+- `assets/providers.json` is the one list of providers and quota windows. The runner reads it and the
+  editor page carries a copy, written by `tools/sync_providers.py` and checked in CI.
+- The editor and its live usage name windows by their id (`5h`, `week`, `month`, `opus`, `argon`).
+  OpenCode has `5h`, `week` and `month` windows; `opencode-credits` conditions still resolve.
+- Only the windows a provider marks as main count as low or block it: for Claude and Antigravity
+  that is `5h` and `week`, and Kimi's `month` no longer counts.
 - Read-only workers on Agy, Kimi, OpenCode, Copilot and custom CLIs run in a disposable worktree
   checked with git status (`verifyReadOnly`, `readOnlyViolation`, `touchedFiles`) instead of being
   refused. `provider: auto` routes read-only work only to Codex or Claude (#21).
@@ -50,6 +62,11 @@ Changed:
   `mode show`, without copying them into `modes.json`; expired `everywhere` modes still drop out.
 - Hook reminders print the interpreter that runs the hook, isolated (`"<sys.executable>" -I`),
   instead of a bare `python3`, which is missing or a Store stub on many Windows installs.
+
+Removed:
+
+- The editor no longer shows or edits the task routing presets. A `routing` section in your file is
+  exported as it was loaded, and none is created when it is absent.
 
 Added:
 

@@ -14,11 +14,12 @@ to restore defaults. `doctor` validates the copy. See [onboarding.md](onboarding
 `editor` writes the effective playbooks as a flow page, `alethe-playbooks.html` next to the policy
 (or `--out <file>`), and opens it (`--no-open` only writes it). Each playbook is a flowchart with
 its conditions, fallbacks and the model each step resolves to under the chosen profile. The page
-starts from the latest quota readings as the `now` usage preset; the other presets and sliders
-only simulate. Task, checks and budget switches show which branch runs. Edits stay in the page
-until the user copies or downloads the YAML; save it over the user's copy and run `doctor` before
-the next plan. The page is one offline file and reads the YAML itself, so it needs no Python: see
-[manual.md](manual.md). It shows the playbooks; to show one plan's workers, use
+starts on the `now` usage preset, which holds only the latest quota readings: a window with no
+reading, or one that reset after it, shows `–` and counts as neither low nor spare. The other
+presets and sliders only simulate. Task, checks and budget switches show which branch runs. Edits
+stay in the page until the user copies or downloads the YAML; save it over the user's copy and run
+`doctor` before the next plan. The page is one offline file and reads the YAML itself, so it needs
+no Python: see [manual.md](manual.md). It shows the playbooks; to show one plan's workers, use
 [diagram.md](diagram.md).
 
 ## Top level
@@ -47,7 +48,7 @@ the next plan. The page is one offline file and reads the YAML itself, so it nee
 | `profiles` | Named sets of overrides, usually `base`, `savings` and `aggressive` |
 | `pickOrder` | Which playbook to pick for which kind of task, checked top to bottom |
 | `playbooks` | The playbooks, by id |
-| `routing` | Optional; maps one delegation's kind and effort to a role, exported by the UI. `basedOn`, `roles` and `rules` are the active preset; `presets` holds the others by name |
+| `routing` | Optional; maps one delegation's kind and effort to a role, exported by Alethe's UI. `basedOn`, `roles` and `rules` are the active preset; `presets` holds the others by name. The skill's editor does not edit it and exports it as loaded |
 
 ## Passive settings
 
@@ -172,14 +173,19 @@ both `validate` and `dry-run` warn even when an effort is set.
 
 ## Usage windows
 
+`assets/providers.json` is the source of the providers and their windows. A window `id` is the name
+the runner, `alethe-usage.json` and the conditions use; its aliases still resolve in the editor's
+conditions (`gemini` for `agy`'s `5h`, `credits` for `opencode`'s `month`). After changing the file in
+a checkout of the skill, run `python3 tools/sync_providers.py` to copy it into the editor page.
+
 | Provider | Main windows | Cycle used for spare quota |
 |---|---|---|
 | `claude` | `5h`, `week` (plus `opus`) | week |
 | `codex` | `5h`, `week`; `month` alone on ChatGPT Go | week, or month on Go |
-| `agy` | `gemini`, `claude` (plus `gpt`) | none |
+| `agy` | `5h`, `week` (plus `argon`) | week |
 | `kimi` | `5h`, `week` (plus `month`) | week |
-| `opencode` | `credits` | monthly credits |
-| `kiro` | `credits` | monthly credits |
+| `opencode` | `5h`, `week`, `month` | week, or month |
+| `kiro` | `credits` | credit cycle |
 | `copilot` | `premium` | monthly premium requests |
 | `gemini` | `day` | none |
 

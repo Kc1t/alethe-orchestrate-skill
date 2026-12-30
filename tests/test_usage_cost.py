@@ -117,7 +117,8 @@ class UsageCostTest(unittest.TestCase):
         codex = runner.usage_payload(self.policy, now=self.now)["providers"]["codex"]
         self.assertFalse(codex["missing"] or codex["stale"] or codex["low"] or codex["blocked"])
         live = runner.editor_usage({"providers": {"codex": codex}}, ["codex"], now=self.now)["codex"]
-        self.assertEqual((live["month"], live["short"], live["reset"]), (2, 0, 480))
+        self.assertEqual((live["month"], live["reset"]), (2, 480))
+        self.assertNotIn("short", live)
         self.assertEqual(runner.worker_windows({"provider": "codex", "model": "gpt-5"})[-1], "month")
 
     def test_codex_reader_skips_newer_rollouts_without_limits(self):

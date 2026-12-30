@@ -1093,6 +1093,9 @@ def init_playbooks(policy_path: Path, force: bool) -> Path:
 
 USAGE_FILE = "alethe-usage.json"
 PRICES_FILE = "prices.json"
+PROVIDER_CATALOG_FILE = Path(__file__).resolve().parent.parent / "assets" / "providers.json"
+PROVIDER_CATALOG_VERSION = 1
+PROVIDER_ADAPTER_KINDS = ("built-in", "custom")
 USER_PRICES_FILE = "alethe-prices.json"
 USAGE_STALE_MINUTES = 30
 PRICE_STALE_DAYS = 60
@@ -1109,9 +1112,6 @@ AGY_PROBE_SECONDS = 90
 CODEX_TAIL_BYTES = 256 * 1024
 CODEX_ROLLOUT_SCAN = 20
 TOKENS_PER_MILLION = 1000000
-# A provider has the ones its plan reports: ChatGPT Go gives Codex only a 30-day window.
-MAIN_QUOTA_WINDOWS = ("5h", "week", "month")
-QUOTA_PROVIDERS = ("claude", "codex", "agy")
 CLAUDE_QUOTA_WINDOWS = {"five_hour": "5h", "seven_day": "week", "seven_day_opus": "opus", "opus": "opus"}
 CODEX_QUOTA_WINDOWS = {300: "5h", 10080: "week", 43200: "month"}
 AGY_QUOTA_WINDOWS = {
@@ -1136,6 +1136,64 @@ def timestamp(value: Any) -> Optional[dt.datetime]:
     except (ValueError, OverflowError, OSError):
         pass
     return None
+
+
+def catalog_window_valid(window: Any) -> bool:
+    if not isinstance(window, dict) or not all(isinstance(window.get(key), str) and window[key] for key in ("id", "label")):
+        return False
+    aliases = window.get("aliases", [])
+    return (isinstance(window.get("main", False), bool) and isinstance(window.get("cycle", ""), str)
+            and isinstance(aliases, list) and all(isinstance(alias, str) for alias in aliases))
+
+
+def catalog_provider_valid(entry: Any) -> bool:
+    if not isinstance(entry, dict) or entry.get("adapter") not in PROVIDER_ADAPTER_KINDS:
+        return False
+    if not all(isinstance(entry.get(key), str) and entry[key] for key in ("label", "cli")):
+        return False
+    if not all(isinstance(entry.get(key), bool) for key in ("readOnly", "effort", "reader")):
+        return False
+    windows = entry.get("windows")
+    if not isinstance(windows, list) or not windows or not all(catalog_window_valid(window) for window in windows):
+        return False
+    if not any(window.get("main") for window in windows):
+        return False
+    return len({window["id"] for window in windows}) == len(windows)
+
+
+@functools.lru_cache(maxsize=1)
+def provider_catalog() -> Dict[str, Any]:
+    path = PROVIDER_CATALOG_FILE
+    raw = read_json(path)
+    if not isinstance(raw, dict) or raw.get("formatVersion") != PROVIDER_CATALOG_VERSION:
+        raise PlanError(f"{path} must be a provider catalog with formatVersion {PROVIDER_CATALOG_VERSION}")
+    providers = raw.get("providers")
+    if not isinstance(providers, dict):
+        raise PlanError(f"{path} must contain a providers object")
+    for provider, entry in providers.items():
+        if not catalog_provider_valid(entry):
+            raise PlanError(f"invalid provider {provider} in {path}")
+    missing = [provider for provider in BUILTIN_PROVIDERS if provider not in providers]
+    if missing:
+        raise PlanError(f"{path} has no entry for {', '.join(missing)}")
+    return providers
+
+
+def catalog_windows(provider: str) -> Sequence[Dict[str, Any]]:
+    # A custom adapter outside the catalog has no known window.
+    return provider_catalog().get(provider, {}).get("windows", ())
+
+
+def quota_providers() -> Tuple[str, ...]:
+    return tuple(provider for provider, entry in provider_catalog().items() if entry["reader"] and provider in BUILTIN_PROVIDERS)
+
+
+def main_quota_windows(provider: str) -> Tuple[str, ...]:
+    return tuple(window["id"] for window in catalog_windows(provider) if window.get("main"))
+
+
+def provider_label(provider: str) -> str:
+    return provider_catalog().get(provider, {}).get("label", provider)
 
 
 def quota_thresholds(policy_path: Path) -> Tuple[float, float]:
@@ -1305,7 +1363,7 @@ def usage_file(policy_path: Path) -> Dict[str, Any]:
                 raise PlanError(f"invalid cached quota window for {provider}/{name} in {path}")
     samples = raw.get("samples", [])
     if not isinstance(samples, list) or not all(
-        isinstance(sample, dict) and sample.get("provider") in QUOTA_PROVIDERS and isinstance(sample.get("perWorker"), dict)
+        isinstance(sample, dict) and sample.get("provider") in quota_providers() and isinstance(sample.get("perWorker"), dict)
         and all(number(value) is not None and value >= 0 for value in sample["perWorker"].values())
         for sample in samples
     ):
@@ -1358,8 +1416,12 @@ def usage_payload(
     readings: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     current = now or dt.datetime.now(dt.timezone.utc)
+    errors: Dict[str, str] = {}
     if refresh:
-        save_usage(policy_path, codex_quota())
+        quota = codex_quota()
+        save_usage(policy_path, quota)
+        if quota is None:
+            errors["codex"] = "no rate_limits in the newest Codex session files"
     threshold, stop = quota_thresholds(policy_path)
     readings = saved_usage(policy_path) if readings is None else readings
     providers = {}
@@ -1378,12 +1440,14 @@ def usage_payload(
                              "stale": age is None or age > USAGE_STALE_MINUTES, "reset": reset,
                              "low": not reset and window["usedPercent"] >= threshold,
                              "blocked": not reset and window["usedPercent"] >= stop}
-        main = [windows[name] for name in MAIN_QUOTA_WINDOWS if name in windows]
+        main = [windows[name] for name in main_quota_windows(provider) if name in windows]
         providers[provider] = {"windows": windows, "observedAt": reading.get("observedAt"),
             "ageMinutes": round(age, 2) if age is not None else None,
             "low": any(window["low"] for window in main), "blocked": any(window["blocked"] for window in main),
             "stale": age is None or age > USAGE_STALE_MINUTES, "source": reading.get("source"),
             "missing": not windows, "reset": any(window["reset"] for window in windows.values())}
+        if provider in errors and windows:
+            providers[provider]["refreshError"] = errors[provider]
     return {"version": 1, "criticalThreshold": threshold, "stopAt": stop,
             "cachePath": str(policy_path.with_name(USAGE_FILE)), "providers": providers}
 
@@ -1393,26 +1457,30 @@ EDITOR_FILE = "alethe-playbooks.html"
 EDITOR_PLAYBOOKS_SLOT = "\n__PLAYBOOKS_YAML__\n"
 EDITOR_USAGE_SLOT = '<script type="application/json" id="live-usage">{}</script>'
 EDITOR_PRICES_SLOT = '<script type="application/json" id="model-prices">{}</script>'
-EDITOR_WINDOWS = {
-    "claude": {"5h": "short", "week": "week", "opus": "opus"},
-    "codex": {"5h": "short", "week": "week", "month": "month"},
-    "agy": {"5h": "short", "week": "week", "argon": "argon"},
-}
 
 
 def editor_usage(usage: Dict[str, Any], providers: Sequence[str], now: Optional[dt.datetime] = None) -> Dict[str, Any]:
     current = now or dt.datetime.now(dt.timezone.utc)
     live = {}
-    for provider, keys in EDITOR_WINDOWS.items():
+    for provider in quota_providers():
         reading = usage["providers"].get(provider, {})
         if provider not in providers or reading.get("missing", True):
             continue
         windows = reading["windows"]
-        entry: Dict[str, Any] = {key: round(windows[name]["usedPercent"]) if name in windows else 0 for name, key in keys.items()}
-        cycle = windows.get("week") or windows.get("month")
-        reset = timestamp(cycle["resetsAt"]) if cycle and not cycle["reset"] else None
+        known = [window for window in catalog_windows(provider) if window["id"] in windows]
+        entry: Dict[str, Any] = {window["id"]: round(windows[window["id"]]["usedPercent"]) for window in known
+                                 if not windows[window["id"]]["reset"]}
+        cycle = next((windows[window["id"]] for window in known
+                      if window.get("cycle") and not windows[window["id"]]["reset"]), None)
+        reset = timestamp(cycle["resetsAt"]) if cycle else None
         entry["reset"] = max(1, math.ceil((reset - current).total_seconds() / 3600)) if reset else None
         entry["expires"] = None
+        entry["observedAt"] = timestamp(reading["observedAt"]).isoformat()
+        expired = [window["id"] for window in known if windows[window["id"]]["reset"]]
+        if expired:
+            entry["expired"] = expired
+        if "refreshError" in reading:
+            entry["refreshError"] = reading["refreshError"]
         live[provider] = entry
     return live
 
@@ -1423,11 +1491,13 @@ def script_safe(text: str) -> str:
 
 def write_editor(policy_path: Path, target: Optional[Path] = None) -> Dict[str, Any]:
     text, parsed = loaded_playbooks(policy_path)
+    usage_error = None
     try:
         usage = editor_usage(usage_payload(policy_path), parsed.get("providers", []))
-    except PlanError:
-        # a broken usage cache only drops the live quota preset
+    except PlanError as error:
+        # a broken usage cache only drops the live quota readings
         usage = {}
+        usage_error = str(error)
     try:
         models = load_prices(policy_path)["models"]
         prices = {key: {"input": entry["input"], "output": entry["output"]} for key, entry in models.items()}
@@ -1443,7 +1513,10 @@ def write_editor(policy_path: Path, target: Optional[Path] = None) -> Dict[str, 
     path = (target or policy_path.with_name(EDITOR_FILE)).expanduser().resolve()
     atomic_write_text(path, page)
     return {"path": str(path), "playbooks": str(effective_playbooks_path(policy_path)),
-            "saveTo": str(user_playbooks_path(policy_path)), "liveUsage": sorted(usage)}
+            "saveTo": str(user_playbooks_path(policy_path)),
+            "liveUsage": sorted(provider for provider, entry in usage.items()
+                                if any(window["id"] in entry for window in catalog_windows(provider))),
+            **({"usageError": usage_error} if usage_error else {})}
 
 
 REPORT_TEMPLATE = EDITOR_TEMPLATE.with_name("report.html")
@@ -1478,21 +1551,22 @@ def open_page(path: Path) -> bool:
 
 def worker_windows(worker: Dict[str, Any]) -> Tuple[str, ...]:
     model = str(worker.get("model") or "").lower()
+    main = main_quota_windows(worker["provider"])
     if worker["provider"] == "claude" and "opus" in model:
-        return (*MAIN_QUOTA_WINDOWS, "opus")
+        return (*main, "opus")
     if worker["provider"] == "agy":
         if "argon" in model:
-            return (*MAIN_QUOTA_WINDOWS, "argon")
+            return (*main, "argon")
         if any(token in model for token in AGY_THIRD_PARTY_MODELS):
             return ("3p-5h", "3p-week")
-    return MAIN_QUOTA_WINDOWS
+    return main
 
 
 def quota_refusal(workers: Sequence[Dict[str, Any]], policy_path: Path) -> Optional[str]:
     usage = usage_payload(policy_path)
     for worker in workers:
         provider = worker["provider"]
-        if provider not in QUOTA_PROVIDERS:
+        if provider not in quota_providers():
             continue
         reading = usage["providers"][provider]["windows"]
         blocked = [(name, reading[name]) for name in worker_windows(worker) if name in reading and reading[name]["blocked"]]
@@ -1550,7 +1624,7 @@ def quota_samples(
 ) -> List[Dict[str, Any]]:
     ran = {outcome["id"] for outcome in outcomes if outcome["status"] != "skipped"}
     samples = []
-    for provider in QUOTA_PROVIDERS:
+    for provider in quota_providers():
         mine = [worker for worker in workers if worker["provider"] == provider and worker["id"] in ran]
         start, end = before.get(provider), after.get(provider)
         if not mine or not start or not end:
@@ -1560,7 +1634,7 @@ def quota_samples(
         if closed <= opened or (provider == "claude" and (started - opened).total_seconds() > USAGE_STALE_MINUTES * 60):
             continue
         windows = {}
-        for name in MAIN_QUOTA_WINDOWS:
+        for name in main_quota_windows(provider):
             first, last = start["windows"].get(name), end["windows"].get(name)
             if first and last and abs((timestamp(first["resetsAt"]) - timestamp(last["resetsAt"])).total_seconds()) <= QUOTA_WINDOW_SLACK_SECONDS:
                 windows[name] = round(max(0.0, last["usedPercent"] - first["usedPercent"]) / len(mine), 4)
@@ -1574,14 +1648,14 @@ def quota_samples(
 def quota_forecast(workers: Sequence[Dict[str, Any]], policy_path: Path, usage: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     samples = usage_file(policy_path)["samples"]
     forecast, warnings = {}, []
-    for provider in QUOTA_PROVIDERS:
+    for provider in quota_providers():
         mine = [worker for worker in workers if worker["provider"] == provider]
         if not mine:
             continue
         reading = usage["providers"][provider]
         history = [sample for sample in samples if sample["provider"] == provider]
         entry: Dict[str, Any] = {"workers": len(mine), "samples": len(history), "windows": {}}
-        for name in MAIN_QUOTA_WINDOWS:
+        for name in main_quota_windows(provider):
             if name not in reading["windows"]:
                 continue
             window = reading["windows"][name]
@@ -1618,6 +1692,8 @@ def usage_summary(payload: Dict[str, Any]) -> List[str]:
             parts.append(f"{name} {window['usedPercent']:g}% (reset passed)" if window["reset"]
                          else f"{name} {window['usedPercent']:g}% (resets {reset})")
         detail = "; ".join(parts) if parts else "no reading"
+        if "refreshError" in reading:
+            detail += f"; refresh failed: {reading['refreshError']}"
         flags = [name for name in ("low", "blocked", "stale") if reading[name]]
         lines.append(f"Usage {provider}: {detail}" + (f" [{', '.join(flags)}]" if flags else ""))
     return lines
@@ -1783,7 +1859,7 @@ def preview_usage_cost(workers: Sequence[Dict[str, Any]], policy_path: Path) -> 
         window = reading["windows"][name]
         reset = timestamp(window["resetsAt"]).astimezone().strftime("%H:%M")
         warning = f"{worker['id']}: {provider} is at {window['usedPercent']:g}% of its {name} window (resets {reset})"
-        alternatives = [(other, max((entry["windows"][key]["usedPercent"] for key in MAIN_QUOTA_WINDOWS if key in entry["windows"]), default=0))
+        alternatives = [(other, max((entry["windows"][key]["usedPercent"] for key in main_quota_windows(other) if key in entry["windows"]), default=0))
                         for other, entry in usage["providers"].items() if other != provider and not entry["missing"]
                         and not entry["low"] and not entry["stale"]]
         if window["blocked"]:
@@ -4363,7 +4439,7 @@ def run_worker(
         outcome["durationSeconds"] = round(time.monotonic() - started_clock, 3)
         try:
             policy_path = Path(state.value["policyPath"])
-            if worker["provider"] in QUOTA_PROVIDERS and stdout_path.is_file():
+            if worker["provider"] in quota_providers() and stdout_path.is_file():
                 values = json_values(stdout_path.read_text(encoding="utf-8", errors="replace"), "jsonl")
                 outcome["quota"] = worker_quota(worker["provider"], values, policy_path)
             else:
@@ -5501,9 +5577,6 @@ def passive_usage(
     return usage, bool(transition)
 
 
-PASSIVE_PROVIDER_LABELS = {"codex": "Codex", "claude": "Claude", "agy": "Antigravity"}
-
-
 def passive_quota_providers(usage: Dict[str, Any]) -> List[str]:
     """Codex and Claude always; Antigravity only once it has a reading, so it adds no noise without it."""
     providers = ["codex", "claude"]
@@ -5520,7 +5593,8 @@ def passive_quota_text(usage: Dict[str, Any], prices: Dict[str, Any], settings: 
         labels = []
         available = []
         # Without a reading, name the usual 5h and week windows as unknown.
-        for name in [name for name in MAIN_QUOTA_WINDOWS if name in windows] or MAIN_QUOTA_WINDOWS[:2]:
+        main = main_quota_windows(provider)
+        for name in [name for name in main if name in windows] or main[:2]:
             window = windows.get(name)
             known = window is not None and not window["stale"] and not window["reset"]
             label = f"{name} {window['usedPercent']:g}%" if known else f"{name} unknown"
@@ -5530,7 +5604,7 @@ def passive_quota_text(usage: Dict[str, Any], prices: Dict[str, Any], settings: 
                 label += stamp.astimezone().strftime(" (resets %H:%M)" if name == "5h" else " (resets %a %b %d %H:%M)")
             labels.append(label)
             available.append(known and not window["low"] and not window["blocked"])
-        text = PASSIVE_PROVIDER_LABELS.get(provider, provider) + " " + ", ".join(labels)
+        text = provider_label(provider) + " " + ", ".join(labels)
         # Spare room is worth spending only on a subscription worker the user prefers; the lead's own
         # Claude is never "spare", and an API-billed provider costs money per token.
         if (provider != "claude" and provider in settings["prefer"] and all(available)
