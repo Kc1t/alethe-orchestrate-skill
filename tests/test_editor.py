@@ -15,6 +15,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "skills" / "alethe" / "scripts" / "orchestrate.py"
 TEMPLATE = ROOT / "skills" / "alethe" / "assets" / "editor.html"
+CATALOG = TEMPLATE.with_name("providers.json")
 spec = importlib.util.spec_from_file_location("editor_orchestrate", SCRIPT)
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
@@ -80,7 +81,9 @@ class EditorTest(unittest.TestCase):
         main = TEMPLATE.read_text(encoding="utf-8").split("<script>\n")[-1].split("</script>")[0]
         script = self.root / "page.js"
         script.write_text(DOM_STUB + main + "\nprocess.stdout.write(JSON.stringify((() => {" + probe + "})()))\n", encoding="utf-8")
-        blocks = {"playbooks-yaml": playbooks or runner.bundled_playbooks_path().read_text(encoding="utf-8"),
+        catalog = re.search(r'id="provider-catalog">(.*?)</script>', TEMPLATE.read_text(encoding="utf-8"), re.S).group(1)
+        blocks = {"provider-catalog": catalog,
+                  "playbooks-yaml": playbooks or runner.bundled_playbooks_path().read_text(encoding="utf-8"),
                   "live-usage": json.dumps(usage or {}), "model-prices": "{}"}
         completed = subprocess.run([NODE, str(script)], input=json.dumps({"blocks": blocks, "search": search, "hash": fragment}),
                                    capture_output=True, text=True, encoding="utf-8")
@@ -154,7 +157,7 @@ console.log(JSON.stringify(traceSection({ nodes: [node], sim: { reached: new Set
         self.assertEqual(payload["liveUsage"], ["claude"])
         yaml, usage, _ = self.blocks(target.read_text(encoding="utf-8"))
         self.assertEqual(yaml, runner.bundled_playbooks_path().read_text(encoding="utf-8").rstrip("\n"))
-        self.assertEqual(usage, {"claude": {"short": 26, "week": 69, "reset": 49, "expires": None, "observedAt": observed}})
+        self.assertEqual(usage, {"claude": {"5h": 26, "week": 69, "reset": 49, "expires": None, "observedAt": observed}})
 
     def test_editor_prefers_the_user_copy_escapes_script_ends_and_opens_the_page(self):
         copy = Path(os.environ["ALETHE_ORCHESTRATE_PLAYBOOKS"])
@@ -198,51 +201,6 @@ console.log(JSON.stringify(traceSection({ nodes: [node], sim: { reached: new Set
         self.assertFalse(self.policy.with_name(runner.EDITOR_FILE).exists())
 
     @unittest.skipUnless(NODE, "node is not installed")
-    def test_page_keeps_every_saved_routing_preset(self):
-        page = TEMPLATE.read_text(encoding="utf-8")
-        presets = (page[page.index("const role = (name"):page.index("const workflows = {}")]
-                   + page[page.index("const plainValue"):page.index("const SAVED_ROUTING")])
-        ordered = page[page.index("function ordered(obj, keys)"):page.index("function exportData()")]
-        saved = {
-            "basedOn": "performance",
-            "roles": [{"name": "builder", "agent": "claude", "model": "sonnet", "effort": "medium", "readOnly": False}],
-            "rules": [{"when": {}, "role": "builder"}],
-            "presets": {
-                "economy": {
-                    "roles": [{"name": "handyman", "agent": "opencode", "model": "opencode-go/glm-5.3",
-                               "effort": "default", "readOnly": True}],
-                    "rules": [{"when": {"efforts": ["light"]}, "onlyIf": [{"agent": "claude", "window": "opus", "below": 50}],
-                               "role": "handyman"}],
-                },
-                "unknown": {"roles": [], "rules": []},
-            },
-        }
-        script = self.root / "routing.js"
-        script.write_text(presets + ordered + r'''
-const saved = JSON.parse(require('fs').readFileSync(0, 'utf8'))
-const found = savedRouting(saved)
-const routes = {}
-Object.entries(ROUTING).forEach(([key, preset]) => {
-  routes[`routing:${key}`] = { id: `routing:${key}`, kind: 'routing', key, ...clone(preset), ...(found[key] ?? {}) }
-})
-process.stdout.write(JSON.stringify({ found: Object.keys(found).sort(), out: routingData(routes, 'routing:performance'),
-  legacy: Object.keys(savedRouting({ basedOn: 'economy', roles: [], rules: [] })) }))
-''', encoding="utf-8")
-        completed = subprocess.run([NODE, str(script)], input=json.dumps(saved), capture_output=True, text=True,
-                                   encoding="utf-8", check=True)
-        result = json.loads(completed.stdout)
-        self.assertEqual(result["found"], ["economy", "performance"])
-        self.assertEqual(result["legacy"], ["economy"])
-        out = result["out"]
-        self.assertEqual(out["basedOn"], "performance")
-        self.assertEqual(out["roles"], saved["roles"])
-        self.assertEqual(out["rules"], saved["rules"])
-        self.assertEqual(sorted(out["presets"]), ["balanced", "economy"])
-        self.assertEqual(out["presets"]["economy"]["roles"], saved["presets"]["economy"]["roles"])
-        self.assertEqual(out["presets"]["economy"]["rules"], saved["presets"]["economy"]["rules"])
-        self.assertTrue(out["presets"]["balanced"]["roles"])
-
-    @unittest.skipUnless(NODE, "node is not installed")
     def test_page_reads_yaml_like_the_runner(self):
         page = TEMPLATE.read_text(encoding="utf-8")
         reader = page[page.index("const YAML_MAX_DEPTH"):page.index("function loadPlaybooks()")]
@@ -271,10 +229,17 @@ process.stdout.write(JSON.stringify({ found: Object.keys(found).sort(), out: rou
         code, out, err = self.call("editor", "--no-open", "--policy", self.policy)
         self.assertEqual(code, 0, err)
         _, usage, _ = self.blocks(self.policy.with_name(runner.EDITOR_FILE).read_text(encoding="utf-8"))
-        self.assertEqual(usage["claude"], {"week": 40, "reset": 20, "expires": None, "observedAt": observed, "expired": ["short"]})
-        self.assertEqual(usage["codex"]["expired"], ["short"])
-        self.assertNotIn("short", usage["codex"])
+        self.assertEqual(usage["claude"], {"week": 40, "reset": 20, "expires": None, "observedAt": observed, "expired": ["5h"]})
+        self.assertEqual(usage["codex"]["expired"], ["5h"])
+        self.assertNotIn("5h", usage["codex"])
         self.assertEqual(json.loads(out)["liveUsage"], ["claude"])
+
+    def test_an_expired_week_leaves_the_reset_of_a_month_that_still_runs(self):
+        self.reading("codex", 300, week=(50, -1), month=(20, 12))
+        code, _, err = self.call("editor", "--no-open", "--policy", self.policy)
+        self.assertEqual(code, 0, err)
+        _, usage, _ = self.blocks(self.policy.with_name(runner.EDITOR_FILE).read_text(encoding="utf-8"))
+        self.assertEqual((usage["codex"]["month"], usage["codex"]["reset"]), (20, 12))
 
     def test_a_broken_usage_cache_is_reported_and_leaves_the_page_without_readings(self):
         self.policy.with_name(runner.USAGE_FILE).write_text("[]", encoding="utf-8")
@@ -327,7 +292,7 @@ prices: {note: "1.0"}
         result = self.run_page("const text = toYaml(); return { text, again: parsePlaybooksYaml(text) }", usage=live, playbooks=source)
         before = runner.parse_playbooks_yaml(source)
         after = runner.parse_playbooks_yaml(result["text"])
-        self.assertEqual(set(after) - set(before), {"routing"})
+        self.assertEqual(set(after), set(before))
         for key in before:
             self.assertEqual(after[key], before[key], key)
         self.assertEqual(result["again"], json.loads(json.dumps(after)))
@@ -342,7 +307,7 @@ prices: {note: "1.0"}
     PROBE = '''return {
       key: usageKey(), low: lowProviders(), spare: spareProviders(), pills: pills(),
       loads: Object.fromEntries(state.providers.map((p) => [p, mainLoad(p)])),
-      values: Object.fromEntries(state.providers.map((p) => [p, windowsOf(p).map((w) => usageOf(p, w.key)).filter((v) => v !== null)])),
+      values: Object.fromEntries(state.providers.map((p) => [p, windowsOf(p).map((w) => usageOf(p, w.id)).filter((v) => v !== null)])),
       above: [evalToken('claude-above:0', context()), evalToken('claude-week-above:0', context())],
     }'''
 
@@ -368,7 +333,7 @@ prices: {note: "1.0"}
     @unittest.skipUnless(NODE, "node is not installed")
     def test_the_popover_says_why_a_window_has_no_value(self):
         observed = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=5, minutes=1)).isoformat()
-        live = {"codex": {"week": 40, "reset": None, "expires": None, "observedAt": observed, "expired": ["short"],
+        live = {"codex": {"week": 40, "reset": None, "expires": None, "observedAt": observed, "expired": ["5h"],
                           "refreshError": "no rate_limits"}}
         probe = "return popover()"
         codex = self.run_page(probe, usage=live, search="?usage=codex")
@@ -390,7 +355,7 @@ prices: {note: "1.0"}
           const range = find(document.getElementById('usage'), (n) => n.type === 'range')[0]
           range.value = '90'
           range.onchange()
-          return { key: usageKey(), value: usageOf('claude', 'short'), notes: popover().notes }
+          return { key: usageKey(), value: usageOf('claude', '5h'), notes: popover().notes }
         ''', search="?usage=claude")
         self.assertEqual(result, {"key": "custom", "value": 90, "notes": ["Simulated values, not a quota reading."]})
 
@@ -418,16 +383,70 @@ prices: {note: "1.0"}
         self.assertEqual(result, ["now", True])
 
     @unittest.skipUnless(NODE, "node is not installed")
-    def test_every_quota_window_the_runner_sends_has_a_window_on_the_page(self):
+    def test_page_builds_every_provider_and_window_from_the_catalog(self):
         page = self.run_page("return { providers: PROVIDERS, stale: USAGE_STALE_MINUTES }")
         self.assertEqual(page["stale"], runner.USAGE_STALE_MINUTES)
-        for provider, keys in runner.EDITOR_WINDOWS.items():
-            windows = {window["key"]: window for window in page["providers"][provider]["windows"]}
-            for name, key in keys.items():
-                self.assertIn(key, windows, provider)
-                self.assertEqual(bool(windows[key].get("main")), name in runner.MAIN_QUOTA_WINDOWS, f"{provider} {name}")
-        self.assertFalse(page["providers"]["kimi"]["reader"])
-        self.assertFalse(page["providers"]["copilot"]["reader"])
+        catalog = json.loads(CATALOG.read_text(encoding="utf-8"))["providers"]
+        self.assertEqual(list(page["providers"]), list(catalog))
+        for provider, entry in catalog.items():
+            self.assertEqual({key: page["providers"][provider][key] for key in entry}, entry, provider)
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_every_catalog_provider_has_a_mark_even_without_an_official_one(self):
+        result = self.run_page("delete MARKS.kiro; fillMarks(); return Object.keys(PROVIDERS).filter((id) => !MARKS[id])")
+        self.assertEqual(result, [])
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_an_alias_condition_resolves_to_its_window(self):
+        source = runner.bundled_playbooks_path().read_text(encoding="utf-8").replace("providers: [claude, codex]", "providers: [claude, agy, opencode]", 1)
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        live = {"agy": {"5h": 85, "observedAt": now}, "opencode": {"month": 60, "observedAt": now}}
+        result = self.run_page("""return {
+          above: ['agy-gemini-above:80', 'agy-5h-above:80', 'opencode-credits-above:50', 'opencode-week-above:50', 'agy-nope-above:0']
+            .map((token) => evalToken(token, context())),
+          labels: [condLabel('agy-gemini-above:80'), condShort('claude-opus-above:50')],
+        }""", usage=live, playbooks=source)
+        self.assertEqual(result["above"], [True, True, True, False, False])
+        self.assertEqual(result["labels"], ["Antigravity 5h over 80%", "Opus > 50%"])
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_condition_suggestions_follow_the_windows_of_the_active_providers(self):
+        result = self.run_page("state.providers = ['claude', 'agy']; return conditionList().filter((c) => c.includes('-above:') && !/^(price|spent)-/.test(c))")
+        self.assertEqual(result, ["claude-opus-above:50", "claude-5h-above:80", "claude-week-above:80", "claude-opus-above:80",
+                                  "agy-5h-above:80", "agy-week-above:80", "agy-argon-above:80"])
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_a_routing_section_is_exported_unchanged(self):
+        source = runner.bundled_playbooks_path().read_text(encoding="utf-8") + """
+routing:
+  basedOn: economy
+  roles: [{name: handyman, agent: opencode, model: opencode-go/glm-5.3, effort: default, readOnly: true}]
+  rules:
+    - when: {efforts: [light]}
+      onlyIf: [{agent: claude, window: opus, below: 50}]
+      role: handyman
+  presets:
+    unknown: {roles: [], rules: []}
+"""
+        text = self.run_page("return toYaml()", playbooks=source)
+        saved = lambda value: json.dumps(runner.parse_playbooks_yaml(value)["routing"])
+        self.assertEqual(saved(text), saved(source))
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_sidebar_has_no_routing_group(self):
+        result = self.run_page("""return { groups: find(document.getElementById('sidebar'), (n) => n.className === 'group-title').map(textOf),
+          count: document.getElementById('pbCount').textContent }""")
+        self.assertEqual(len(result["groups"]), 2)
+        self.assertEqual(result["groups"][0], "strategies")
+        self.assertTrue(result["groups"][1].startswith("providers"))
+        playbooks = runner.parse_playbooks_yaml(runner.bundled_playbooks_path().read_text(encoding="utf-8"))["playbooks"]
+        self.assertEqual(result["count"], str(len(playbooks)))
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_a_file_that_cannot_be_read_still_renders_the_page_without_playbooks(self):
+        result = self.run_page("return [document.getElementById('wfTitle').textContent, toYaml().includes('routing')]",
+                               playbooks="playbooks: [oops", search="?details")
+        self.assertEqual(result, ["No playbooks", False])
 
 
 if __name__ == "__main__":

@@ -48,7 +48,7 @@ no Python: see [manual.md](manual.md). It shows the playbooks; to show one plan'
 | `profiles` | Named sets of overrides, usually `base`, `savings` and `aggressive` |
 | `pickOrder` | Which playbook to pick for which kind of task, checked top to bottom |
 | `playbooks` | The playbooks, by id |
-| `routing` | Optional; maps one delegation's kind and effort to a role, exported by the UI. `basedOn`, `roles` and `rules` are the active preset; `presets` holds the others by name |
+| `routing` | Optional; maps one delegation's kind and effort to a role, exported by Alethe's UI. `basedOn`, `roles` and `rules` are the active preset; `presets` holds the others by name. The skill's editor does not edit it and exports it as loaded |
 
 ## Passive settings
 
@@ -173,14 +173,19 @@ both `validate` and `dry-run` warn even when an effort is set.
 
 ## Usage windows
 
+`assets/providers.json` is the source of the providers and their windows. A window `id` is the name
+the runner, `alethe-usage.json` and the conditions use; its aliases still resolve in the editor's
+conditions (`gemini` for `agy`'s `5h`, `credits` for `opencode`'s `month`). After changing the file in
+a checkout of the skill, run `python3 tools/sync_providers.py` to copy it into the editor page.
+
 | Provider | Main windows | Cycle used for spare quota |
 |---|---|---|
 | `claude` | `5h`, `week` (plus `opus`) | week |
 | `codex` | `5h`, `week`; `month` alone on ChatGPT Go | week, or month on Go |
 | `agy` | `5h`, `week` (plus `argon`) | week |
 | `kimi` | `5h`, `week` (plus `month`) | week |
-| `opencode` | `credits` | monthly credits |
-| `kiro` | `credits` | monthly credits |
+| `opencode` | `5h`, `week`, `month` | week, or month |
+| `kiro` | `credits` | credit cycle |
 | `copilot` | `premium` | monthly premium requests |
 | `gemini` | `day` | none |
 

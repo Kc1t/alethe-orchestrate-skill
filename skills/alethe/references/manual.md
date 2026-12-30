@@ -228,8 +228,9 @@ needs only what you know; use `null` for anything its CLI did not report:
   than reading the 180 KB page: `sed -e '/__PLAYBOOKS_YAML__/{r <yaml>' -e 'd}' <template> > <page>`,
   or in PowerShell `(Get-Content -Raw <template>).Replace('__PLAYBOOKS_YAML__', (Get-Content -Raw
   <yaml>)) | Set-Content <page>`. Optionally put the quota you read in the `live-usage` block, as
-  `{"claude": {"short": 26, "week": 69, "reset": 49, "observedAt": "2026-10-01T12:00:00Z"}}`
-  (percent used; `reset` is hours until the weekly window resets). Leave out a window you have no
+  `{"claude": {"5h": 26, "week": 69, "reset": 49, "observedAt": "2026-10-01T12:00:00Z"}}`
+  (keys are the window ids in `assets/providers.json`, already embedded in the page; values are
+  percent used; `reset` is hours until the weekly window resets). Leave out a window you have no
   reading for, never write 0 for it; `observedAt`, when you read it, is optional and shows the
   reading's age. To simulate `price-above`, optionally put the price table in the
   `model-prices` block, as `{"claude/sonnet": {"input": 2, "output": 10}}` (USD per 1M tokens).
